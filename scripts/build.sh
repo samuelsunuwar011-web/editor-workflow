@@ -46,6 +46,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSDocumentsFolderUsageDescription</key><string>Editor Workflow uses project folders you choose in Documents.</string>
 </dict></plist>
 PLIST
-# Ad-hoc signature so macOS keeps permissions stable between launches. Release signing: scripts/notarize.sh.
-codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "note: ad-hoc codesign skipped"
+# Sign with the local certificate when it exists (scripts/make-signing-identity.sh, run once): its signature stays the
+# same across builds, so macOS keeps Accessibility and other permissions after an update. Otherwise ad-hoc, which
+# changes every build and makes macOS forget those permissions. Release signing: scripts/notarize.sh.
+IDENTITY="Editor Workflow Local Signing"
+if security find-certificate -c "$IDENTITY" >/dev/null 2>&1 && codesign --force --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+  echo "Signed with $IDENTITY"
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "note: ad-hoc codesign skipped"
+  echo "note: ad-hoc signed; run scripts/make-signing-identity.sh once so permissions survive updates"
+fi
 echo "Built $APP"

@@ -72,9 +72,65 @@ final class CleaningModeController: NSObject, ObservableObject {
     @Published private(set) var active = false
     @Published var escapeProgress = 0
     private var source: CFRunLoopSource?
+    private var permissionTimer: Timer?
     private var panels: [NSPanel] = []
     private var screenObserver: NSObjectProtocol?
     private var overlayHost: NSHostingController<CleaningOverlayView>?
+
+    // MARK: Permission
+
+    /// macOS ties the Accessibility grant to the app's signature. A new (ad-hoc signed) version has a new signature, so an
+    /// old grant can still look switched on in System Settings while it no longer applies. Offer the fix that works:
+    /// clear the stale grant, ask again, and start by itself as soon as it is allowed.
+    private func askForAccessibility() {
+        let a = NSAlert()
+        a.messageText = "Allow Editor Workflow to block the keyboard"
+        a.informativeText = """
+        Cleaning mode needs Accessibility permission.
+
+        If Editor Workflow already looks switched on in System Settings, that permission belongs to an older version. \
+        Choose “Reset and Allow Again”, then switch Editor Workflow on in the list that opens.
+        """
+        a.addButton(withTitle: "Reset and Allow Again")
+        a.addButton(withTitle: "Open Settings")
+        a.addButton(withTitle: "Cancel")
+        AppModel.shared.keepPanelOpen = true
+        let choice = a.runModal()
+        AppModel.shared.keepPanelOpen = false
+        switch choice {
+        case .alertFirstButtonReturn:
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            p.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? "app.editorworkflow.mac"]
+            try? p.run(); p.waitUntilExit()
+            // Re-registers the app and shows macOS's own "allow" prompt.
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            openAccessibilitySettings()
+        case .alertSecondButtonReturn:
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            openAccessibilitySettings()
+        default:
+            return
+        }
+        waitForPermissionThenStart()
+    }
+
+    private func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) }
+    }
+
+    /// Checks once a second for two minutes; the user asked for cleaning mode, so it starts when allowed.
+    private func waitForPermissionThenStart() {
+        permissionTimer?.invalidate()
+        var tries = 0
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            tries += 1
+            if AXIsProcessTrusted() {
+                t.invalidate()
+                Task { @MainActor in NSApp.activate(ignoringOtherApps: true); _ = self?.start() }
+            } else if tries > 120 { t.invalidate() }
+        }
+    }
 
     // MARK: Start / stop
 
@@ -82,15 +138,7 @@ final class CleaningModeController: NSObject, ObservableObject {
     func start() -> Bool {
         guard !active else { return true }
         guard AXIsProcessTrusted() else {
-            let a = NSAlert()
-            a.messageText = "Accessibility permission needed"
-            a.informativeText = "Cleaning mode blocks keyboard input with a system event tap. macOS requires Accessibility permission for that — without a tap there is no way to block keys, and the mode never engages without a guaranteed way out."
-            a.addButton(withTitle: "Open Accessibility Settings")
-            a.addButton(withTitle: "Not Now")
-            if a.runModal() == .alertFirstButtonReturn,
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                NSWorkspace.shared.open(url)
-            }
+            askForAccessibility()
             return false
         }
         let mask =

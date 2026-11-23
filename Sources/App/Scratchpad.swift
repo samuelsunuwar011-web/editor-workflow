@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import ImageIO
 
 // Scratchpad (modeled on Vorssaint's Scratchpad + Shelf, GPL-3.0):
-// up to 12 named notes in a dropdown, autosaved to JSON, plus a shelf of dragged-in
+// any number of named notes in a dropdown, autosaved to JSON, plus a shelf of dragged-in
 // files/photos with thumbnails. Opens as a floating panel that joins all spaces.
 
 struct ScratchpadPad: Codable, Identifiable, Equatable {
@@ -57,16 +57,17 @@ final class ScratchpadStore: ObservableObject {
 
     var selected: ScratchpadPad? { doc.pads.first { $0.id == doc.selectedID } }
 
-    // MARK: Pad operations (max 12)
+    // MARK: Pad operations (no limit)
 
-    var canAdd: Bool { doc.pads.count < 12 }
+    var canAdd: Bool { true }
 
     func addPad() {
         guard canAdd else { return }
-        // "Scratchpad 1" ... "Scratchpad 12": first unused number.
+        // "Scratchpad 1", "Scratchpad 2", ...: the first unused number.
         let used = Set(doc.pads.map(\.name))
-        var name = "Scratchpad \(doc.pads.count + 1)"
-        for n in 1...12 where used.contains("Scratchpad \(n)") == false { name = "Scratchpad \(n)"; break }
+        var n = 1
+        while used.contains("Scratchpad \(n)") { n += 1 }
+        let name = "Scratchpad \(n)"
         let pad = ScratchpadPad(name: name)
         doc.pads.append(pad)
         doc.selectedID = pad.id
@@ -472,7 +473,7 @@ struct ScratchpadView: View {
                 }
                 Divider()
                 Button("New Note") { store.addPad() }.disabled(!store.canAdd)
-                    .help(store.canAdd ? "Add a note (up to 12)" : "12 notes maximum")
+                    .help("Add a note")
             } label: {
                 HStack(spacing: 3) {
                     Text(store.selected?.name ?? "Scratchpad")
@@ -483,7 +484,7 @@ struct ScratchpadView: View {
                 .background(Color.secondary.opacity(0.12), in: Capsule())
             }
             .menuStyle(.borderlessButton)
-            .accessibilityLabel("Notes dropdown, \(store.doc.pads.count) of 12")
+            .accessibilityLabel("Notes dropdown, \(store.doc.pads.count) notes")
 
             if renaming {
                 TextField("Name", text: $newName, onCommit: {
@@ -532,7 +533,7 @@ struct ScratchpadView: View {
 
     private var footer: some View {
         HStack {
-            Text("\(store.doc.pads.count) / 12 notes").font(.caption2).foregroundStyle(.secondary)
+            Text(store.doc.pads.count == 1 ? "1 note" : "\(store.doc.pads.count) notes").font(.caption2).foregroundStyle(.secondary)
             Spacer()
             Text(store.saveState)
                 .font(.caption2)
