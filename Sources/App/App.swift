@@ -63,6 +63,7 @@ struct ContentView: View {
             case .transfers: TransfersView()
             case .projects: ProjectsView()
             case .history: HistoryView()
+            case .tools: MainToolsView()
             case .settings: SettingsView()
             }
         }
@@ -181,5 +182,15 @@ struct StateBadge: View {
         case .failed: return .red
         case .draft: return .secondary
         }
+    }
+}
+
+
+/// The panel's Tools page in the main window, with its own page state.
+struct MainToolsView: View {
+    @StateObject private var panel = PanelState()
+    var body: some View {
+        ScrollView { ToolsPage(panel: panel).padding(24) }
+            .navigationTitle("Tools")
     }
 }

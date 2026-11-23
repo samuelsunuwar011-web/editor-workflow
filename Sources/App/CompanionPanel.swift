@@ -36,6 +36,7 @@ struct CompanionPanel: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var panel: PanelState
     @ObservedObject private var pinned = PinnedTools.shared
+    @ObservedObject private var order = TopBarOrder.shared
     @ObservedObject private var awake = KeepAwake.shared
 
     var body: some View {
@@ -69,17 +70,18 @@ struct CompanionPanel: View {
     var header: some View {
         HStack(spacing: 2) {
             // Tabs scroll sideways when tools are pinned, instead of pushing the buttons off the panel.
+            // Press, hold and drag any item to move it. Tools stays put at the end, so it is always reachable.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    tab(.transfer, "square.and.arrow.down.on.square", "square.and.arrow.down.on.square.fill", "Copy")
-                    tab(.favorites, "film.stack", "film.stack.fill", "New Project")
-                    tab(.create, "doc.badge.plus", "doc.fill.badge.plus", "Add Template")
-                    tab(.shelf, "photo.on.rectangle", "photo.on.rectangle.angled", "Shelf")
-                    tab(.notes, "note.text", "note.text", "Notes")
-                    ForEach(pinned.tools) { pinnedTab($0) }
-                    tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
+                    ForEach(order.ids(pinned: pinned.tools), id: \.self) { id in
+                        barItem(id)
+                            .opacity(order.dragging == id ? 0.4 : 1)
+                            .onDrag { order.dragging = id; return NSItemProvider(object: id as NSString) }
+                            .onDrop(of: [.text], delegate: TopBarDrop(target: id, order: order, pinned: pinned.tools))
+                    }
                 }
             }
+            tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
             Spacer(minLength: 4)
             let jobs = model.activeJobs.count + model.queue.count
             if jobs > 0 || panel.showQueue {
@@ -115,6 +117,17 @@ struct CompanionPanel: View {
                 .help("More").accessibilityLabel("More: open app, settings, quit")
         }
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    @ViewBuilder func barItem(_ id: String) -> some View {
+        switch id {
+        case "transfer": tab(.transfer, "square.and.arrow.down.on.square", "square.and.arrow.down.on.square.fill", "Copy")
+        case "favorites": tab(.favorites, "film.stack", "film.stack.fill", "New Project")
+        case "create": tab(.create, "doc.badge.plus", "doc.fill.badge.plus", "Add Template")
+        case "shelf": tab(.shelf, "photo.on.rectangle", "photo.on.rectangle.angled", "Shelf")
+        case "notes": tab(.notes, "note.text", "note.text", "Notes")
+        default: if let k = ToolKind(rawValue: String(id.dropFirst("tool.".count))) { pinnedTab(k) }
+        }
     }
 
     /// A tool placed in the top bar: a page opens like a tab, an action (Keep Awake, Copy Text) runs right away.
@@ -1417,4 +1430,43 @@ struct DropScreen: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title). \(subtitle)")
     }
+}
+
+
+/// Order of the panel's top bar: the built-in pages and any pinned tools, saved between launches.
+@MainActor
+final class TopBarOrder: ObservableObject {
+    static let shared = TopBarOrder()
+    static let builtIn = ["transfer", "favorites", "create", "shelf", "notes"]
+    @Published private(set) var saved: [String] = UserDefaults.standard.stringArray(forKey: "topBarOrder") ?? []
+    @Published var dragging: String?
+
+    /// Saved order first, anything new (a tool just pinned) at the end; unpinned tools drop out.
+    func ids(pinned: [ToolKind]) -> [String] {
+        let all = Self.builtIn + pinned.map { "tool." + $0.rawValue }
+        return saved.filter(all.contains) + all.filter { !saved.contains($0) }
+    }
+
+    func move(_ id: String, before target: String, pinned: [ToolKind]) {
+        var list = ids(pinned: pinned)
+        guard id != target, let from = list.firstIndex(of: id), let to = list.firstIndex(of: target) else { return }
+        list.remove(at: from)
+        list.insert(id, at: to)
+        saved = list
+        UserDefaults.standard.set(list, forKey: "topBarOrder")
+    }
+}
+
+/// Moves the dragged item into place as it passes over another one, like rearranging the Dock.
+struct TopBarDrop: DropDelegate {
+    let target: String
+    let order: TopBarOrder
+    let pinned: [ToolKind]
+    func dropEntered(info: DropInfo) {
+        guard let d = order.dragging, d != target else { return }
+        withAnimation(.easeOut(duration: 0.15)) { order.move(d, before: target, pinned: pinned) }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { order.dragging = nil; return true }
+    func dropExited(info: DropInfo) {}
 }

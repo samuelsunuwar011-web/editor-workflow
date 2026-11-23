@@ -8,14 +8,15 @@ import Vision
 
 /// Tools tab: one grid of round buttons for the small everyday things, plus the bigger pages (Activity, AI Usage, Cleaning).
 
-enum ToolPage { case activity, ai, cleaning, timer }
+enum ToolPage { case activity, ai, cleaning, timer, downloads }
 
 /// Every tool once: its look, and what it does (open a page, or act right away).
 enum ToolKind: String, CaseIterable, Identifiable, Codable {
-    case keepAwake, timer, copyText, recording, scratchpad, activity, ai, cleaning
+    case downloads, keepAwake, timer, copyText, recording, scratchpad, activity, ai, cleaning
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .downloads: return "Downloads"
         case .keepAwake: return "Keep Awake"
         case .timer: return "Timer"
         case .copyText: return "Copy Text\nfrom Screen"
@@ -28,6 +29,7 @@ enum ToolKind: String, CaseIterable, Identifiable, Codable {
     }
     var icon: String {
         switch self {
+        case .downloads: return "arrow.down.circle"
         case .keepAwake: return "cup.and.saucer.fill"
         case .timer: return "timer"
         case .copyText: return "text.viewfinder"
@@ -41,6 +43,7 @@ enum ToolKind: String, CaseIterable, Identifiable, Codable {
     var page: ToolPage? {
         switch self {
         case .timer: return .timer
+        case .downloads: return .downloads
         case .activity: return .activity
         case .ai: return .ai
         case .cleaning: return .cleaning
@@ -91,6 +94,7 @@ struct ToolsPage: View {
                 case .ai: AIUsageView().frame(height: 520)
                 case .cleaning: CleaningPage()
                 case .timer: TimerPage()
+                case .downloads: DownloadsView().frame(height: 460)
                 }
             }
         } else {

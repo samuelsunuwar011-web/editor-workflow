@@ -14,7 +14,7 @@ final class Flags: @unchecked Sendable {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case home = "Home", templates = "Templates", transfers = "Transfers", projects = "Projects", history = "History", settings = "Settings"
+    case home = "Home", templates = "Templates", transfers = "Transfers", projects = "Projects", history = "History", tools = "Tools", settings = "Settings"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -23,6 +23,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .transfers: return "arrow.left.arrow.right"
         case .projects: return "film.stack"
         case .history: return "clock.arrow.circlepath"
+        case .tools: return "square.grid.2x2.fill"
         case .settings: return "gearshape"
         }
     }

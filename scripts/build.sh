@@ -43,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSRemovableVolumesUsageDescription</key><string>Editor Workflow reads camera cards and external drives you choose so it can copy and verify footage.</string>
   <key>NSNetworkVolumesUsageDescription</key><string>Editor Workflow copies footage to network folders you choose.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Editor Workflow uses project folders you choose on the Desktop.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Editor Workflow lists your newest downloads so you can drag them anywhere.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Editor Workflow uses project folders you choose in Documents.</string>
 </dict></plist>
 PLIST
