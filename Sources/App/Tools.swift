@@ -10,17 +10,82 @@ import Vision
 
 enum ToolPage { case activity, ai, cleaning, timer }
 
+/// Every tool once: its look, and what it does (open a page, or act right away).
+enum ToolKind: String, CaseIterable, Identifiable, Codable {
+    case keepAwake, timer, copyText, recording, scratchpad, activity, ai, cleaning
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .keepAwake: return "Keep Awake"
+        case .timer: return "Timer"
+        case .copyText: return "Copy Text\nfrom Screen"
+        case .recording: return "Screen\nRecording"
+        case .scratchpad: return "Scratchpad"
+        case .activity: return "Activity"
+        case .ai: return "AI Usage"
+        case .cleaning: return "Clean\nKeyboard"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .keepAwake: return "cup.and.saucer.fill"
+        case .timer: return "timer"
+        case .copyText: return "text.viewfinder"
+        case .recording: return "record.circle"
+        case .scratchpad: return "note.text"
+        case .activity: return "gauge.with.needle"
+        case .ai: return "sparkles"
+        case .cleaning: return "keyboard"
+        }
+    }
+    var page: ToolPage? {
+        switch self {
+        case .timer: return .timer
+        case .activity: return .activity
+        case .ai: return .ai
+        case .cleaning: return .cleaning
+        default: return nil
+        }
+    }
+    @MainActor func run() {
+        switch self {
+        case .keepAwake: KeepAwake.shared.toggle()
+        case .copyText: ScreenText.capture()
+        case .recording: ScreenText.openScreenshotToolbar()
+        case .scratchpad: ScratchpadController.shared.open()
+        default: break
+        }
+    }
+}
+
+/// Tools moved into the top bar (next to Notes). A pinned tool no longer shows in the Tools grid.
+@MainActor
+final class PinnedTools: ObservableObject {
+    static let shared = PinnedTools()
+    @Published private(set) var tools: [ToolKind] = []
+    private let key = "pinnedTools"
+    init() { tools = (UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap(ToolKind.init(rawValue:)) }
+    func toggle(_ k: ToolKind) {
+        if let i = tools.firstIndex(of: k) { tools.remove(at: i) } else { tools.append(k) }
+        UserDefaults.standard.set(tools.map(\.rawValue), forKey: key)
+    }
+}
+
 struct ToolsPage: View {
+    @ObservedObject var panel: PanelState
     @ObservedObject private var awake = KeepAwake.shared
     @ObservedObject private var timer = QuickTimer.shared
     @ObservedObject private var ai = AIUsageModel.shared
-    @Local private var page: ToolPage?
+    @ObservedObject private var pinned = PinnedTools.shared
     @Local private var volume: Float = SystemVolume.get() ?? 0.5
 
     var body: some View {
-        if let p = page {
+        if let p = panel.toolPage {
             VStack(alignment: .leading, spacing: 10) {
-                Button { page = nil } label: { Label("Tools", systemImage: "chevron.left") }.buttonStyle(.borderless)
+                // Opened from the Tools grid: a way back. Opened from the top bar: the tab is the way back.
+                if !pinned.tools.contains(where: { $0.page == p }) {
+                    Button { panel.toolPage = nil } label: { Label("Tools", systemImage: "chevron.left") }.buttonStyle(.borderless)
+                }
                 switch p {
                 case .activity: ProcessMonitorView().frame(height: 420)
                 case .ai: AIUsageView().frame(height: 520)
@@ -35,26 +100,24 @@ struct ToolsPage: View {
                     Slider(value: Binding(get: { volume }, set: { volume = $0; SystemVolume.set($0) }), in: 0...1)
                         .accessibilityLabel("Volume")
                 }
+                let shown = ToolKind.allCases.filter { !pinned.tools.contains($0) }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 5), spacing: 16) {
-                    round("cup.and.saucer.fill", "Keep Awake", on: awake.on) { awake.toggle() }
-                    round("timer", timer.end == nil ? "Timer" : timer.remainingText, on: timer.end != nil) { page = .timer }
-                    round("text.viewfinder", "Copy Text\nfrom Screen") { ScreenText.capture() }
-                    round("record.circle", "Screen\nRecording") { ScreenText.openScreenshotToolbar() }
-                    round("note.text", "Scratchpad") { ScratchpadController.shared.open() }
-                    round("gauge.with.needle", "Activity") { page = .activity }
-                    round("sparkles", ai.working.isEmpty ? "AI Usage" : "AI working", on: !ai.working.isEmpty) { page = .ai }
-                    round("keyboard", "Clean\nKeyboard") { page = .cleaning }
+                    ForEach(shown) { k in round(k) }
                 }
+                if shown.isEmpty { Text("Every tool is in the top bar.").foregroundStyle(.secondary) }
+                Text("Right-click a tool to add it to the top bar.").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.vertical, 6)
             .onAppear { volume = SystemVolume.get() ?? volume; AIUsageModel.shared.startWatching() }
         }
     }
 
-    func round(_ icon: String, _ title: String, on: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    func round(_ k: ToolKind) -> some View {
+        let on = (k == .keepAwake && awake.on) || (k == .timer && timer.end != nil) || (k == .ai && !ai.working.isEmpty)
+        let title = k == .timer && timer.end != nil ? timer.remainingText : (k == .ai && !ai.working.isEmpty ? "AI working" : k.title)
+        return Button { if let p = k.page { panel.toolPage = p } else { k.run() } } label: {
             VStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 22))
+                Image(systemName: k.icon).font(.system(size: 22))
                     .frame(width: 56, height: 56)
                     .background(on ? Theme.accent.opacity(0.85) : Color.secondary.opacity(0.15), in: Circle())
                     .foregroundStyle(on ? Color.black : Color.primary)
@@ -64,6 +127,7 @@ struct ToolsPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { Button("Add to Top Bar") { pinned.toggle(k) } }
         .accessibilityLabel(title.replacingOccurrences(of: "\n", with: " "))
         .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
     }

@@ -636,6 +636,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Moves a finished copy's folder to the Trash (recoverable) and forgets the record. The original is never touched.
+    func trashCopy(_ job: TransferJob) {
+        guard !running.contains(job.id), !queue.contains(job.id) else { return }
+        let out = URL(fileURLWithPath: job.outputPath)
+        let a = NSAlert()
+        a.messageText = "Move the copy “\(out.lastPathComponent)” to the Trash?"
+        a.informativeText = "Only the copied files at \(out.deletingLastPathComponent().path) go to the Trash. The original stays where it is. You can put the copy back from the Trash."
+        a.addButton(withTitle: "Move to Trash"); a.addButton(withTitle: "Cancel")
+        keepPanelOpen = true
+        defer { keepPanelOpen = false }
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        if FileManager.default.fileExists(atPath: out.path) {
+            do { try FileManager.default.trashItem(at: out, resultingItemURL: nil) }
+            catch { errorMessage = "The copy could not be moved to the Trash: \(error.localizedDescription)"; return }
+        }
+        removeHistory(job)
+    }
+
     func removeHistory(_ job: TransferJob) {
         guard !running.contains(job.id) else { return }
         queue.removeAll { $0 == job.id }; persistQueue()

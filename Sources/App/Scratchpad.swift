@@ -357,7 +357,10 @@ struct ShelfCard: View {
         }
         .padding(6)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        .onTapGesture(count: 2) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        // Pictures open in Mark Up; anything else is shown in Finder.
+        .onTapGesture(count: 2) {
+            if Self.imageExts.contains(ext) { MarkupController.shared.edit(url) } else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
         .contextMenu {
             Button("Open") { NSWorkspace.shared.open(url) }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -371,7 +374,7 @@ struct ShelfCard: View {
             Divider()
             Button("Remove from Shelf", role: .destructive, action: onRemove)
         }
-        .help("\(item.name) — double-click reveals in Finder, right-click for actions")
+        .help(Self.imageExts.contains(ext) ? "\(item.name): double-click to mark up, right-click for more" : "\(item.name): double-click to show in Finder, right-click for more")
     }
 
     @ViewBuilder private func thumb(ext: String, url: URL) -> some View {
@@ -485,7 +488,8 @@ struct ScratchpadView: View {
                 }
                 .padding(.horizontal, 8).frame(height: 26)
                 .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                Button { query = ""; store.addPad() } label: { Image(systemName: "plus") }.help("New note").accessibilityLabel("New note")
+                Button { query = ""; store.addPad(); newName = store.selected?.name ?? ""; renaming = true } label: { Image(systemName: "plus") }
+                    .help("New note").accessibilityLabel("New note")
                 Button { newName = store.selected?.name ?? ""; renaming = true } label: { Image(systemName: "pencil") }.help("Rename note").accessibilityLabel("Rename note")
                 Button { store.clearSelected() } label: { Image(systemName: "trash") }.help("Clear this note's text").accessibilityLabel("Clear note")
                 Button { if let id = store.doc.selectedID { store.closePad(id) } } label: { Image(systemName: "xmark") }
@@ -505,14 +509,20 @@ struct ScratchpadView: View {
                                 .foregroundStyle(on ? Theme.accent : .primary)
                         }
                         .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { store.doc.selectedID = pad.id; newName = pad.name; renaming = true })
+                        .help("Double-click to rename")
                         .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
                     }
                     if matches.isEmpty { Text("No note matches").font(.callout).foregroundStyle(.secondary) }
                 }
             }
             if renaming {
-                TextField("Note name", text: $newName, onCommit: { store.renameSelected(to: newName); renaming = false })
-                    .textFieldStyle(.roundedBorder).onExitCommand { renaming = false }
+                HStack(spacing: 6) {
+                    Text("Name").foregroundStyle(.secondary)
+                    TextField("Note name", text: $newName, onCommit: { store.renameSelected(to: newName); renaming = false })
+                        .textFieldStyle(.roundedBorder).onExitCommand { renaming = false }
+                    Button("Save") { store.renameSelected(to: newName); renaming = false }.keyboardShortcut(.defaultAction)
+                }
             }
         }
         .buttonStyle(.borderless)

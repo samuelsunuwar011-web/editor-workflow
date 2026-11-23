@@ -10,6 +10,24 @@ struct MarkStroke: Identifiable {
     var color: Color
     var width: CGFloat             // fraction of the picture's width
     var highlighter: Bool
+    var kind: MarkTool = .pen
+
+    /// Polylines to draw, in 0...1 picture space: a free stroke as drawn, a rectangle or an arrow from first to last point.
+    var lines: [[CGPoint]] {
+        guard let a = points.first, let b = points.last else { return [] }
+        switch kind {
+        case .rect:
+            return [[a, CGPoint(x: b.x, y: a.y), b, CGPoint(x: a.x, y: b.y), a]]
+        case .arrow:
+            let dx = b.x - a.x, dy = b.y - a.y, len = max(hypot(dx, dy), 0.0001)
+            let head = min(0.04, len * 0.35), ux = dx / len, uy = dy / len
+            let l = CGPoint(x: b.x - head * (ux * 0.87 - uy * 0.5), y: b.y - head * (uy * 0.87 + ux * 0.5))
+            let r = CGPoint(x: b.x - head * (ux * 0.87 + uy * 0.5), y: b.y - head * (uy * 0.87 - ux * 0.5))
+            return [[a, b], [l, b, r]]
+        default:
+            return [points]
+        }
+    }
 }
 
 struct MarkText: Identifiable {
@@ -20,7 +38,7 @@ struct MarkText: Identifiable {
     var size: CGFloat              // fraction of the picture's width
 }
 
-enum MarkTool { case pen, highlighter, text }
+enum MarkTool { case pen, highlighter, rect, arrow, text }
 
 @MainActor
 final class MarkupController {
@@ -96,9 +114,11 @@ struct MarkupView: View {
             Picker("Tool", selection: Binding(get: { tool }, set: { tool = $0; typing = nil })) {
                 Label("Pen", systemImage: "pencil.tip").tag(MarkTool.pen)
                 Label("Highlight", systemImage: "highlighter").tag(MarkTool.highlighter)
+                Label("Box", systemImage: "rectangle").tag(MarkTool.rect)
+                Label("Arrow", systemImage: "arrow.up.right").tag(MarkTool.arrow)
                 Label("Text", systemImage: "textformat").tag(MarkTool.text)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+            .pickerStyle(.segmented).labelsHidden().frame(width: 380)
             HStack(spacing: 6) {
                 ForEach(Array(Self.colors.enumerated()), id: \.offset) { _, c in
                     Button { color = c } label: {
@@ -127,7 +147,8 @@ struct MarkupView: View {
         DragGesture(minimumDistance: 0).onChanged { g in
             guard tool != .text else { return }
             let p = CGPoint(x: g.location.x / box.width, y: g.location.y / box.height)
-            if current == nil { current = MarkStroke(points: [p], color: color, width: tool == .highlighter ? thickness * 3 : thickness, highlighter: tool == .highlighter) }
+            if current == nil { current = MarkStroke(points: [p], color: color, width: tool == .highlighter ? thickness * 3 : thickness, highlighter: tool == .highlighter, kind: tool) }
+            else if tool == .rect || tool == .arrow { current?.points = [current!.points[0], p] }    // shapes: start and end only
             else { current?.points.append(p) }
         }.onEnded { _ in
             if let c = current { strokes.append(c); history.append(c.id) }
@@ -138,7 +159,7 @@ struct MarkupView: View {
     func draw(into ctx: inout GraphicsContext, size: CGSize) {
         for s in strokes + (current.map { [$0] } ?? []) {
             var path = Path()
-            path.addLines(s.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) })
+            for line in s.lines { path.addLines(line.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }) }
             ctx.stroke(path, with: .color(s.color.opacity(s.highlighter ? 0.4 : 1)),
                        style: StrokeStyle(lineWidth: s.width * size.width, lineCap: .round, lineJoin: .round))
         }
@@ -176,8 +197,8 @@ struct MarkupView: View {
         for s in strokes where s.points.count > 0 {
             c.setStrokeColor(NSColor(s.color).withAlphaComponent(s.highlighter ? 0.4 : 1).cgColor)
             c.setLineWidth(s.width * w); c.setLineCap(.round); c.setLineJoin(.round)
-            c.addLines(between: s.points.map { CGPoint(x: $0.x * w, y: $0.y * h) })
-            if s.points.count == 1 { c.addLine(to: CGPoint(x: s.points[0].x * w + 0.1, y: s.points[0].y * h)) }
+            for line in s.lines { c.addLines(between: line.map { CGPoint(x: $0.x * w, y: $0.y * h) }) }
+            if s.points.count == 1 { c.move(to: CGPoint(x: s.points[0].x * w, y: s.points[0].y * h)); c.addLine(to: CGPoint(x: s.points[0].x * w + 0.1, y: s.points[0].y * h)) }
             c.strokePath()
         }
         for t in texts {

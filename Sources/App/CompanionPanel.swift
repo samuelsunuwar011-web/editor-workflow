@@ -35,6 +35,8 @@ struct IconButton: View {
 struct CompanionPanel: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var panel: PanelState
+    @ObservedObject private var pinned = PinnedTools.shared
+    @ObservedObject private var awake = KeepAwake.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +52,7 @@ struct CompanionPanel: View {
                     case .shelf: ShelfPage()
                     case .notes: ScratchpadPage()
                     // Activity, AI Usage and Cleaning live inside Tools now; older saved tabs land there too.
-                    case .activity, .cleaning, .tools: ToolsPage()
+                    case .activity, .cleaning, .tools: ToolsPage(panel: panel)
                     }
                 }
             }
@@ -66,13 +68,19 @@ struct CompanionPanel: View {
 
     var header: some View {
         HStack(spacing: 2) {
-            tab(.transfer, "square.and.arrow.down.on.square", "square.and.arrow.down.on.square.fill", "Copy")
-            tab(.favorites, "film.stack", "film.stack.fill", "New Project")
-            tab(.create, "doc.badge.plus", "doc.fill.badge.plus", "Add Template")
-            tab(.shelf, "photo.on.rectangle", "photo.on.rectangle.angled", "Shelf")
-            tab(.notes, "note.text", "note.text", "Notes")
-            tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
-            Spacer()
+            // Tabs scroll sideways when tools are pinned, instead of pushing the buttons off the panel.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    tab(.transfer, "square.and.arrow.down.on.square", "square.and.arrow.down.on.square.fill", "Copy")
+                    tab(.favorites, "film.stack", "film.stack.fill", "New Project")
+                    tab(.create, "doc.badge.plus", "doc.fill.badge.plus", "Add Template")
+                    tab(.shelf, "photo.on.rectangle", "photo.on.rectangle.angled", "Shelf")
+                    tab(.notes, "note.text", "note.text", "Notes")
+                    ForEach(pinned.tools) { pinnedTab($0) }
+                    tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
+                }
+            }
+            Spacer(minLength: 4)
             let jobs = model.activeJobs.count + model.queue.count
             if jobs > 0 || panel.showQueue {
                 Button { model.companion.tab = .transfer; panel.showQueue.toggle() } label: {
@@ -109,8 +117,27 @@ struct CompanionPanel: View {
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
     }
 
+    /// A tool placed in the top bar: a page opens like a tab, an action (Keep Awake, Copy Text) runs right away.
+    func pinnedTab(_ k: ToolKind) -> some View {
+        let on = k.page != nil ? (model.companion.tab == .tools && panel.toolPage == k.page) : (k == .keepAwake && KeepAwake.shared.on)
+        return Button {
+            if let p = k.page { model.companion.tab = .tools; panel.toolPage = p; panel.showQueue = false } else { k.run() }
+        } label: {
+            Label(k.title.replacingOccurrences(of: "\n", with: " "), systemImage: k.icon)
+                .font(.callout.weight(on ? .semibold : .regular))
+                .padding(.horizontal, 12).frame(height: 30)
+                .background(on ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(on ? Color.primary : .secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu { Button("Move Back to Tools") { pinned.toggle(k) } }
+        .help("\(k.title.replacingOccurrences(of: "\n", with: " ")) (right-click to move back to Tools)")
+        .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
+    }
+
     func tab(_ t: CompanionTab, _ icon: String, _ onIcon: String, _ label: String) -> some View {
-        let on = model.companion.tab == t
+        let on = model.companion.tab == t && (t != .tools || panel.toolPage == nil)
         return Button {
             // Coming from a project setup, Copy carries that footage, so the two pages work as one flow.
             if t == .transfer, model.companion.draft.sources.isEmpty, let src = model.companion.handoff?.mediaSource {
@@ -125,7 +152,7 @@ struct CompanionPanel: View {
                 d.outputName = name.isEmpty ? URL(fileURLWithPath: src).lastPathComponent : name
                 model.companion.draft = d
             }
-            model.companion.tab = t; panel.showQueue = false
+            model.companion.tab = t; panel.showQueue = false; panel.toolPage = nil
         } label: {
             Label(label, systemImage: on ? onIcon : icon)
                 .font(.callout.weight(on ? .semibold : .regular))
@@ -150,6 +177,8 @@ struct CompanionPanel: View {
     @Published var dropMode = false
     /// Shown as a popover: it cannot widen past the screen edge, so "bigger" opens a centered window instead.
     @Published var inPopover = false
+    /// A tool page open from the Tools tab or from a tool pinned in the top bar.
+    @Published var toolPage: ToolPage?
 }
 
 /// Only shows when something needs a decision: a new drive to trust, or Resolve missing.

@@ -258,7 +258,12 @@ struct QueueRows: View {
                             Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: j.outputPath)) }.controlSize(.small)
                             Button(model.rechecking.contains(j.id) ? "Checking…" : "Check Again") { model.recheck([j.id]) }.controlSize(.small)
                                 .disabled(model.rechecking.contains(j.id) || j.status == .failed)
-                            Button("Remove") { model.removeHistory(j) }.controlSize(.small).help("Removes it from this list. Copied files stay.")
+                            Menu("Remove") {
+                                Button("Remove from List") { model.removeHistory(j) }
+                                Button("Delete Copy…", role: .destructive) { model.trashCopy(j) }
+                            }
+                            .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+                            .help("Remove from this list, or move the copied files to the Trash")
                         }
                     }
                 }

@@ -83,6 +83,8 @@ struct HistoryView: View {
                 List(model.jobs, selection: $selected) { j in JobRow(job: j).tag(j.id) }
                     .contextMenu(forSelectionType: TransferJob.ID.self) { ids in
                         Button("Remove from History…") { remove(ids) }
+                        Button("Delete Copy…", role: .destructive) { if let id = ids.first, let j = model.jobs.first(where: { $0.id == id }) { model.trashCopy(j) } }
+                            .disabled(ids.count != 1)
                             .disabled(ids.isEmpty || ids.contains { model.running.contains($0) || model.queue.contains($0) })
                     }
                     .overlay {

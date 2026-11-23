@@ -81,9 +81,9 @@ final class BrowserModel: ObservableObject {
     }
     /// Local matches first, then deeper results, without duplicates.
     var suggestions: [FolderHit] {
-        let local = localMatches
-        let seen = Set(local.map(\.path))
-        return local + results.filter { !seen.contains($0.path) }
+        // One row per path: search roots can overlap (a folder inside another root), so hits can repeat.
+        var seen = Set<String>()
+        return (localMatches + results).filter { seen.insert(($0.path as NSString).standardizingPath).inserted }
     }
     func goForward() { guard let u = forwardStack.popLast() else { return }; if let c = current { backStack.append(c) }; current = u; selection = []; load() }
     func goUp() { guard canGoUp, let c = current else { return }; open(c.deletingLastPathComponent()) }
