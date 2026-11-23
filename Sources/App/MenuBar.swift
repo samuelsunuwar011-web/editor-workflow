@@ -278,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             model.fillMissingCovers()
             // Watches Claude Code / OpenCode logs (file dates only) so "finished" is announced even with the panel closed.
             AIUsageModel.shared.startWatching()
+            NotchIndicator.shared.start()
             // Opened by hand (Applications, Spotlight, Dock): the full app. At login: quiet, unless a card is in.
             if model.settings.onboarded != true { Welcome.show(model) }
             else if self.launchedByUser { model.openMainWindow() }

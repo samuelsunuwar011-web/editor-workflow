@@ -33,6 +33,8 @@ final class AIUsageModel: ObservableObject {
     static let shared = AIUsageModel()
     @Published private(set) var summary = UsageSummary()
     @Published private(set) var working: [WorkingRun] = []
+    /// The run that just ended, for the green "Finished in …" moment at the notch.
+    @Published private(set) var finished: (tool: String, duration: TimeInterval, at: Date)?
     @Published private(set) var loading = false
     private var pollTimer: Timer?
     private var scanTimer: Timer?
@@ -82,6 +84,7 @@ final class AIUsageModel: ObservableObject {
         for (id, r) in runs where now.timeIntervalSince(r.lastWrite) > 60 {
             runs.removeValue(forKey: id)
             let minutes = Int(r.lastWrite.timeIntervalSince(r.started) / 60)
+            finished = (r.tool, r.lastWrite.timeIntervalSince(r.started), now)
             if minutes >= 1 {
                 AppModel.shared.postNotification(id: "ai-\(id)-\(Int(r.lastWrite.timeIntervalSince1970))", title: "\(r.tool) finished",
                                                  body: "\(r.project): worked for \(minutes) min.", category: nil)

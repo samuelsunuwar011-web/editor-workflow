@@ -573,6 +573,9 @@ struct InlineBrowser: View {
                             let urls = ids.sorted().map { URL(fileURLWithPath: $0) }
                             let one = urls.count == 1 ? urls[0] : nil
                             Button("Open") { if let u = one { openItem(u) } }.disabled(one == nil)
+                            if let u = one, !((try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false) {
+                                Button(MediaCategory.of(u) == .video ? "Play" : "Preview") { PreviewController.shared.show(u) }
+                            }
                             if let u = one, u.pathExtension.lowercased() == "drp" {
                                 Button("Open in DaVinci Resolve") {
                                     NSWorkspace.shared.open([u], withApplicationAt: URL(fileURLWithPath: ResolveAdapter.appPath), configuration: .init())

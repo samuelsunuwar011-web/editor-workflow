@@ -80,7 +80,6 @@ struct ToolsPage: View {
     @ObservedObject private var timer = QuickTimer.shared
     @ObservedObject private var ai = AIUsageModel.shared
     @ObservedObject private var pinned = PinnedTools.shared
-    @Local private var volume: Float = SystemVolume.get() ?? 0.5
 
     var body: some View {
         if let p = panel.toolPage {
@@ -99,30 +98,54 @@ struct ToolsPage: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 22).accessibilityHidden(true)
-                    Slider(value: Binding(get: { volume }, set: { volume = $0; SystemVolume.set($0) }), in: 0...1)
-                        .accessibilityLabel("Volume")
-                }
-                let shown = ToolKind.allCases.filter { !pinned.tools.contains($0) }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 5), spacing: 16) {
-                    ForEach(shown) { k in round(k) }
-                }
-                if shown.isEmpty { Text("Every tool is in the top bar.").foregroundStyle(.secondary) }
-                Text("Right-click a tool to add it to the top bar.").font(.caption).foregroundStyle(.secondary)
+                ToolGrid(panel: panel, columns: 5, size: 56)
+                Text("Drag tools to rearrange them. Right-click one to put it in the top bar.").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.vertical, 6)
-            .onAppear { volume = SystemVolume.get() ?? volume; AIUsageModel.shared.startWatching() }
+            .onAppear { AIUsageModel.shared.startWatching() }
+        }
+    }
+
+}
+
+/// The tools in your order, minus those pinned to the top bar. Drag one onto another to rearrange.
+/// Used in the Tools page and in the pop-up that opens when you hover over the Tools tab.
+struct ToolGrid: View {
+    @ObservedObject var panel: PanelState
+    var columns = 5
+    var size: CGFloat = 56
+    var picked: () -> Void = {}
+    @ObservedObject private var awake = KeepAwake.shared
+    @ObservedObject private var timer = QuickTimer.shared
+    @ObservedObject private var ai = AIUsageModel.shared
+    @ObservedObject private var pinned = PinnedTools.shared
+    @ObservedObject private var order = ToolOrder.shared
+
+    var body: some View {
+        let shown = order.ordered.filter { !pinned.tools.contains($0) }
+        VStack(alignment: .leading) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 14) {
+                ForEach(shown) { k in
+                    round(k)
+                        .opacity(order.dragging == k ? 0.35 : 1)
+                        .onDrag { order.dragging = k; return NSItemProvider(object: k.rawValue as NSString) }
+                        .onDrop(of: [.text], delegate: ToolDrop(target: k, order: order))
+                }
+            }
+            if shown.isEmpty { Text("Every tool is in the top bar.").foregroundStyle(.secondary) }
         }
     }
 
     func round(_ k: ToolKind) -> some View {
         let on = (k == .keepAwake && awake.on) || (k == .timer && timer.end != nil) || (k == .ai && !ai.working.isEmpty)
         let title = k == .timer && timer.end != nil ? timer.remainingText : (k == .ai && !ai.working.isEmpty ? "AI working" : k.title)
-        return Button { if let p = k.page { panel.toolPage = p } else { k.run() } } label: {
-            VStack(spacing: 8) {
-                Image(systemName: k.icon).font(.system(size: 22))
-                    .frame(width: 56, height: 56)
+        return Button {
+            if let p = k.page { AppModel.shared.companion.tab = .tools; panel.toolPage = p } else { k.run() }
+            picked()
+        } label: {
+            VStack(spacing: 7) {
+                Image(systemName: k.icon).font(.system(size: size * 0.4))
+                    .frame(width: size, height: size)
                     .background(on ? Theme.accent.opacity(0.85) : Color.secondary.opacity(0.15), in: Circle())
                     .foregroundStyle(on ? Color.black : Color.primary)
                 Text(title).font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2).frame(height: 30, alignment: .top)
@@ -135,6 +158,36 @@ struct ToolsPage: View {
         .accessibilityLabel(title.replacingOccurrences(of: "\n", with: " "))
         .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
     }
+}
+
+/// Your arrangement of the Tools grid, saved between launches. New tools join at the end.
+@MainActor
+final class ToolOrder: ObservableObject {
+    static let shared = ToolOrder()
+    @Published private(set) var saved: [String] = UserDefaults.standard.stringArray(forKey: "toolOrder") ?? []
+    @Published var dragging: ToolKind?
+    var ordered: [ToolKind] {
+        let known = saved.compactMap(ToolKind.init(rawValue:))
+        return known + ToolKind.allCases.filter { !known.contains($0) }
+    }
+    func move(_ k: ToolKind, before target: ToolKind) {
+        var list = ordered
+        guard k != target, let from = list.firstIndex(of: k), let to = list.firstIndex(of: target) else { return }
+        list.remove(at: from); list.insert(k, at: to)
+        saved = list.map(\.rawValue)
+        UserDefaults.standard.set(saved, forKey: "toolOrder")
+    }
+}
+
+struct ToolDrop: DropDelegate {
+    let target: ToolKind
+    let order: ToolOrder
+    func dropEntered(info: DropInfo) {
+        guard let d = order.dragging, d != target else { return }
+        withAnimation(.easeOut(duration: 0.15)) { order.move(d, before: target) }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { order.dragging = nil; return true }
 }
 
 // MARK: Keep awake

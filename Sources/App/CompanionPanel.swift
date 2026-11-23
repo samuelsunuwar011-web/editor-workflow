@@ -37,6 +37,8 @@ struct CompanionPanel: View {
     @ObservedObject var panel: PanelState
     @ObservedObject private var pinned = PinnedTools.shared
     @ObservedObject private var order = TopBarOrder.shared
+    @Local private var toolsHover = false
+    @Local private var hoverTask: Task<Void, Never>?
     @ObservedObject private var awake = KeepAwake.shared
 
     var body: some View {
@@ -81,7 +83,17 @@ struct CompanionPanel: View {
                     }
                 }
             }
+            // Hover over Tools: the grid pops up right there; pick a tool and it opens in the panel.
             tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
+                .onHover { inside in
+                    hoverTask?.cancel()
+                    if inside { hoverTask = Task { try? await Task.sleep(nanoseconds: 250_000_000); if !Task.isCancelled { toolsHover = true } } }
+                }
+                .popover(isPresented: $toolsHover, arrowEdge: .bottom) {
+                    ToolGrid(panel: panel, columns: 5, size: 46) { toolsHover = false }
+                        .padding(16).frame(width: 520)
+                        .onHover { inside in if !inside { toolsHover = false } }
+                }
             Spacer(minLength: 4)
             let jobs = model.activeJobs.count + model.queue.count
             if jobs > 0 || panel.showQueue {

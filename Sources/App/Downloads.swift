@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import Quartz
 
 /// Downloads tool: the newest files in ~/Downloads, updated as they arrive. Drag one straight into Resolve, Finder
 /// or any app; no Finder window needed. A file still downloading (.crdownload, .download, .part) shows as such.
@@ -20,11 +21,30 @@ final class DownloadsModel: ObservableObject {
     static let shared = DownloadsModel()
     @Published private(set) var items: [DownloadItem] = []
     @Published var search = ""
-    private var source: DispatchSourceFileSystemObject?
-    private var fd: Int32 = -1
+    private var sources: [DispatchSourceFileSystemObject] = []
     private var icons: [String: NSImage] = [:]
+    /// Spotlight: every downloaded file carries "where from" metadata, wherever the browser saved it.
+    private var query: NSMetadataQuery?
+    private var spotlight: [URL] = []
 
     static let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+
+    /// ~/Downloads plus the folders Chrome-family browsers and Safari are set to save into.
+    nonisolated static var folders: [URL] {
+        var out = [folder]
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        for p in ["Library/Application Support/Google/Chrome/Default/Preferences", "Library/Application Support/BraveSoftware/Brave-Browser/Default/Preferences",
+                  "Library/Application Support/Microsoft Edge/Default/Preferences", "Library/Application Support/Arc/User Data/Default/Preferences"] {
+            if let d = try? Data(contentsOf: home.appendingPathComponent(p)),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let dir = (o["download"] as? [String: Any])?["default_directory"] as? String { out.append(URL(fileURLWithPath: dir)) }
+        }
+        if let s = UserDefaults(suiteName: "com.apple.Safari")?.string(forKey: "DownloadsPath") {
+            out.append(URL(fileURLWithPath: (s as NSString).expandingTildeInPath))
+        }
+        var seen = Set<String>()
+        return out.filter { FileManager.default.fileExists(atPath: $0.path) && seen.insert($0.standardizedFileURL.path).inserted }
+    }
 
     var shown: [DownloadItem] {
         let q = search.trimmingCharacters(in: .whitespaces)
@@ -34,23 +54,46 @@ final class DownloadsModel: ObservableObject {
     /// Watches the folder itself: a new or finished download changes it, and the list reloads right away.
     func start() {
         reload()
-        guard source == nil else { return }
-        fd = open(Self.folder.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        s.setEventHandler { [weak self] in Task { @MainActor in self?.reload() } }
-        s.setCancelHandler { [fd] in close(fd) }
-        s.resume()
-        source = s
+        guard sources.isEmpty else { return }
+        for dir in Self.folders {
+            let fd = open(dir.path, O_EVTONLY)
+            guard fd >= 0 else { continue }
+            let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+            s.setEventHandler { [weak self] in Task { @MainActor in self?.reload() } }
+            s.setCancelHandler { close(fd) }
+            s.resume()
+            sources.append(s)
+        }
+        let q = NSMetadataQuery()
+        q.predicate = NSPredicate(format: "kMDItemWhereFroms LIKE '*' AND kMDItemDateAdded >= %@", Date().addingTimeInterval(-30 * 86_400) as NSDate)
+        q.searchScopes = [NSMetadataQueryUserHomeScope]
+        for n in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            NotificationCenter.default.addObserver(forName: n, object: q, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let q = self.query else { return }
+                    q.disableUpdates()
+                    self.spotlight = (0..<q.resultCount).compactMap { (q.result(at: $0) as? NSMetadataItem)?.value(forAttribute: NSMetadataItemPathKey) as? String }
+                        .map { URL(fileURLWithPath: $0) }
+                    q.enableUpdates()
+                    self.reload()
+                }
+            }
+        }
+        q.start()
+        query = q
     }
 
     func reload() {
+        let found = spotlight
         Task.detached(priority: .utility) {
             let keys: [URLResourceKey] = [.addedToDirectoryDateKey, .creationDateKey, .fileSizeKey, .isDirectoryKey, .isPackageKey]
-            let urls = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+            var seen = Set<String>()
+            let urls = (Self.folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? [] } + found)
+                .filter { FileManager.default.fileExists(atPath: $0.path) && seen.insert($0.standardizedFileURL.path).inserted }
             let list = urls.compactMap { u -> DownloadItem? in
                 guard let v = try? u.resourceValues(forKeys: Set(keys)) else { return nil }
-                return DownloadItem(url: u, added: v.addedToDirectoryDate ?? v.creationDate ?? .distantPast, bytes: Int64(v.fileSize ?? 0),
+                // The later of "added to folder" and "created": a browser's rename at the end can keep an older date.
+                return DownloadItem(url: u, added: max(v.addedToDirectoryDate ?? .distantPast, v.creationDate ?? .distantPast), bytes: Int64(v.fileSize ?? 0),
                                     isFolder: v.isDirectory == true && v.isPackage != true)
             }
             .sorted { $0.added > $1.added }
@@ -95,39 +138,89 @@ struct DownloadsView: View {
                 Button { NSWorkspace.shared.open(DownloadsModel.folder) } label: { Label("Open Folder", systemImage: "folder") }
             }
             Text("Drag a file out to put it anywhere: Resolve, a folder, an email.").font(.caption).foregroundStyle(.secondary)
-            List(m.shown) { item in
-                HStack(spacing: 10) {
-                    Image(nsImage: m.icon(item.url)).resizable().frame(width: 28, height: 28).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.name).lineLimit(1)
-                        Text(item.partial ? "Downloading…" : "\(item.added.formatted(.relative(presentation: .named)))\(item.isFolder ? "" : ", \(item.bytes.bytesText)")")
-                            .font(.caption).foregroundStyle(item.partial ? Theme.attention : .secondary)
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
-                // The file itself is dragged, so whatever you drop it on gets the real file.
-                .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
-                .onTapGesture(count: 2) { NSWorkspace.shared.open(item.url) }
-                .contextMenu {
-                    Button("Open") { NSWorkspace.shared.open(item.url) }
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-                    Button("Add to Shelf") { ScratchpadStore.shared.addShelf(urls: [item.url]) }
-                    if item.url.pathExtension.lowercased() == "drp" || item.isFolder || MediaCategory.of(item.url) == .video {
-                        Button("Use in Editor Workflow") { AppModel.shared.handleDropped([item.url]) }
-                    }
-                    Divider()
-                    Button("Move to Trash…", role: .destructive) { m.trash(item) }
-                }
-                .help("Drag it anywhere. Double-click to open.")
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(item.name)
-            }
+            List(m.shown) { item in row(item) }
             .listStyle(.plain)
             .overlay { if m.shown.isEmpty { Text(m.search.isEmpty ? "No downloads" : "Nothing matches").foregroundStyle(.secondary) } }
         }
         .frame(minHeight: 360)
         .onAppear { m.start() }
+    }
+
+    func subtitle(_ item: DownloadItem) -> String {
+        if item.partial { return "Downloading…" }
+        let when = item.added.formatted(.relative(presentation: .named))
+        return item.isFolder ? when : "\(when), \(item.bytes.bytesText)"
+    }
+
+    func row(_ item: DownloadItem) -> some View {
+            HStack(spacing: 10) {
+                Image(nsImage: m.icon(item.url)).resizable().frame(width: 28, height: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name).lineLimit(1)
+                    Text(subtitle(item))
+                        .font(.caption).foregroundStyle(item.partial ? Theme.attention : .secondary)
+                }
+                Spacer()
+                if !item.isFolder && !item.partial {
+                    previewButton(item)
+                }
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+            // The file itself is dragged, so whatever you drop it on gets the real file.
+            .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
+            .onTapGesture(count: 2) { if item.isFolder { NSWorkspace.shared.open(item.url) } else { PreviewController.shared.show(item.url) } }
+            .contextMenu {
+                Button("Preview") { PreviewController.shared.show(item.url) }.disabled(item.isFolder)
+                Button("Open") { NSWorkspace.shared.open(item.url) }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+                Button("Add to Shelf") { ScratchpadStore.shared.addShelf(urls: [item.url]) }
+                if item.url.pathExtension.lowercased() == "drp" || item.isFolder || MediaCategory.of(item.url) == .video {
+                    Button("Use in Editor Workflow") { AppModel.shared.handleDropped([item.url]) }
+                }
+                Divider()
+                Button("Move to Trash…", role: .destructive) { m.trash(item) }
+            }
+            .help("Drag it anywhere. Double-click to preview or play.")
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(item.name)
+    }
+
+    func previewButton(_ item: DownloadItem) -> some View {
+        let kind = MediaCategory.of(item.url)
+        let playable = kind == .video || kind == .audio
+        return Button { PreviewController.shared.show(item.url) } label: {
+            Image(systemName: playable ? "play.circle.fill" : "eye").font(.title3)
+        }
+        .buttonStyle(.plain).foregroundStyle(Theme.accent)
+        .help(playable ? "Play" : "Preview").accessibilityLabel("Preview \(item.name)")
+    }
+}
+
+
+/// Preview and play right here: Quick Look shows pictures, PDFs and documents, and plays video and audio.
+@MainActor
+final class PreviewController {
+    static let shared = PreviewController()
+    private var window: NSWindow?
+    private var view: QLPreviewView?
+
+    func show(_ url: URL) {
+        if window == nil {
+            let v = QLPreviewView(frame: NSRect(x: 0, y: 0, width: 760, height: 520), style: .normal)!
+            v.autostarts = true          // videos start playing as soon as they open
+            v.shouldCloseWithWindow = false
+            let w = NSWindow(contentRect: v.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            w.contentView = v
+            w.isReleasedWhenClosed = false
+            w.level = .floating
+            w.setFrameAutosaveName("EWPreviewWindow")
+            w.center()
+            window = w; view = v
+        }
+        view?.previewItem = url as NSURL
+        window?.title = url.lastPathComponent
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 }
