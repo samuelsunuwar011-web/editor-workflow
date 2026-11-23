@@ -361,6 +361,12 @@ struct ShelfCard: View {
         .contextMenu {
             Button("Open") { NSWorkspace.shared.open(url) }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            if Self.imageExts.contains(ext) || ext == "pdf" {
+                Button("Mark Up…") { MarkupController.shared.edit(url) }
+                Button("Edit in Preview") {
+                    NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Preview.app"), configuration: .init())
+                }
+            }
             Button("Start Project with This") { model.handleDropped([url]) }
             Divider()
             Button("Remove from Shelf", role: .destructive, action: onRemove)
@@ -459,67 +465,70 @@ struct ScratchpadView: View {
         .frame(minWidth: 380, minHeight: 280)
     }
 
+    @Local private var query = ""
+
+    /// Notes whose name or text contains the search, in their saved order.
+    private var matches: [ScratchpadPad] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? store.doc.pads : store.doc.pads.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.text.localizedCaseInsensitiveContains(q) }
+    }
+
     private var topBar: some View {
-        HStack(spacing: 6) {
-            Menu {
-                ForEach(store.doc.pads) { pad in
-                    Button {
-                        store.doc.selectedID = pad.id
-                    } label: {
-                        if pad.id == store.doc.selectedID {
-                            Label(pad.name, systemImage: "checkmark")
-                        } else { Text(pad.name) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Search notes", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
                     }
                 }
-                Divider()
-                Button("New Note") { store.addPad() }.disabled(!store.canAdd)
-                    .help("Add a note")
-            } label: {
-                HStack(spacing: 3) {
-                    Text(store.selected?.name ?? "Scratchpad")
-                        .lineLimit(1).font(.callout.weight(.medium))
-                    Image(systemName: "chevron.down").font(.caption2)
+                .padding(.horizontal, 8).frame(height: 26)
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                Button { query = ""; store.addPad() } label: { Image(systemName: "plus") }.help("New note").accessibilityLabel("New note")
+                Button { newName = store.selected?.name ?? ""; renaming = true } label: { Image(systemName: "pencil") }.help("Rename note").accessibilityLabel("Rename note")
+                Button { store.clearSelected() } label: { Image(systemName: "trash") }.help("Clear this note's text").accessibilityLabel("Clear note")
+                Button { if let id = store.doc.selectedID { store.closePad(id) } } label: { Image(systemName: "xmark") }
+                    .disabled(store.doc.pads.count <= 1).help("Close note").accessibilityLabel("Close note")
+                Button { store.exportSelected() } label: { Image(systemName: "square.and.arrow.up") }
+                    .help("Save note as a .txt file").accessibilityLabel("Export note as text file")
+            }
+            // Notes in one line, like tabs: the open one is highlighted.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(matches) { pad in
+                        let on = pad.id == store.doc.selectedID
+                        Button { store.doc.selectedID = pad.id } label: {
+                            Text(pad.name).font(.callout.weight(on ? .semibold : .regular)).lineLimit(1)
+                                .padding(.horizontal, 10).frame(height: 26)
+                                .background(on ? Theme.accent.opacity(0.2) : Color.secondary.opacity(0.08), in: Capsule())
+                                .foregroundStyle(on ? Theme.accent : .primary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
+                    }
+                    if matches.isEmpty { Text("No note matches").font(.callout).foregroundStyle(.secondary) }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Color.secondary.opacity(0.12), in: Capsule())
             }
-            .menuStyle(.borderlessButton)
-            .accessibilityLabel("Notes dropdown, \(store.doc.pads.count) notes")
-
             if renaming {
-                TextField("Name", text: $newName, onCommit: {
-                    store.renameSelected(to: newName); renaming = false
-                })
-                .textFieldStyle(.roundedBorder).frame(width: 140)
-                .onExitCommand { renaming = false }
+                TextField("Note name", text: $newName, onCommit: { store.renameSelected(to: newName); renaming = false })
+                    .textFieldStyle(.roundedBorder).onExitCommand { renaming = false }
             }
-            Spacer()
-            Button { store.addPad() } label: { Image(systemName: "plus") }
-                .disabled(!store.canAdd).help("New note").accessibilityLabel("New note")
-            Button {
-                newName = store.selected?.name ?? ""; renaming = true
-            } label: { Image(systemName: "pencil") }.help("Rename note").accessibilityLabel("Rename note")
-            Button { store.clearSelected() } label: { Image(systemName: "trash") }
-                .help("Clear note").accessibilityLabel("Clear note")
-            Button {
-                if let id = store.doc.selectedID { store.closePad(id) }
-            } label: { Image(systemName: "xmark") }
-                .disabled(store.doc.pads.count <= 1)
-                .help("Close note").accessibilityLabel("Close note")
-            Button { store.exportSelected() } label: { Image(systemName: "square.and.arrow.up") }
-                .help("Save note as a .txt file").accessibilityLabel("Export note as text file")
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 10).padding(.vertical, 7)
+        .padding(.horizontal, 10).padding(.vertical, 8)
     }
 
     private var editor: some View {
+        // The text view adds 5 pt of its own inset; the placeholder sits on the same line as the caret.
         ZStack(alignment: .topLeading) {
             TextEditor(text: binding)
                 .font(.system(size: 13))
                 .scrollContentBackground(.hidden)
+                .padding(.horizontal, 8).padding(.top, 8)
             if (store.selected?.text.isEmpty) ?? true {
-                Text("Type a note…").foregroundStyle(.tertiary).padding(8).allowsHitTesting(false)
+                Text("Type a note…").font(.system(size: 13)).foregroundStyle(.tertiary)
+                    .padding(.leading, 13).padding(.top, 8).allowsHitTesting(false)
             }
         }
         .frame(maxHeight: .infinity)
@@ -542,4 +551,5 @@ struct ScratchpadView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
     }
 }
+
 

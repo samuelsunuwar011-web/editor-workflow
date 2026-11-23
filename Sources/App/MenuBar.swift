@@ -276,6 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             LoginItem.ensure(model.settings.openAtLogin ?? true)
             let card = model.checkCardsAtLaunch()
             model.fillMissingCovers()
+            // Watches Claude Code / OpenCode logs (file dates only) so "finished" is announced even with the panel closed.
+            AIUsageModel.shared.startWatching()
             // Opened by hand (Applications, Spotlight, Dock): the full app. At login: quiet, unless a card is in.
             if model.settings.onboarded != true { Welcome.show(model) }
             else if self.launchedByUser { model.openMainWindow() }

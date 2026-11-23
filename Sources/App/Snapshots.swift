@@ -24,8 +24,9 @@ enum Snapshots {
             }
             await shot(WelcomeView {}.environmentObject(model), NSSize(width: 520, height: 520), dir, "30-welcome")
             let dropping = PanelState(); dropping.dropMode = true
+            await shot(AIUsageView().frame(width: 700, height: 760), NSSize(width: 700, height: 760), dir, "22-ai-usage", wait: 8)
             await shot(CompanionPanel(panel: dropping).environmentObject(model), nil, dir, "21-panel-drop")
-            for (tab, name) in [(CompanionTab.transfer, "copy"), (.favorites, "favorites"), (.create, "create")] {
+            for (tab, name) in [(CompanionTab.transfer, "copy"), (.favorites, "favorites"), (.create, "create"), (.notes, "notes"), (.tools, "tools")] {
                 model.companion.tab = tab
                 await shot(CompanionPanel(panel: PanelState()).environmentObject(model), nil, dir, "20-panel-\(name)")
             }

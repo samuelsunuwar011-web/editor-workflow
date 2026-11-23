@@ -49,8 +49,8 @@ struct CompanionPanel: View {
                     case .create: CreateTemplatePage()
                     case .shelf: ShelfPage()
                     case .notes: ScratchpadPage()
-                    case .activity: ProcessMonitorView()
-                    case .cleaning: CleaningPage()
+                    // Activity, AI Usage and Cleaning live inside Tools now; older saved tabs land there too.
+                    case .activity, .cleaning, .tools: ToolsPage()
                     }
                 }
             }
@@ -71,8 +71,7 @@ struct CompanionPanel: View {
             tab(.create, "doc.badge.plus", "doc.fill.badge.plus", "Add Template")
             tab(.shelf, "photo.on.rectangle", "photo.on.rectangle.angled", "Shelf")
             tab(.notes, "note.text", "note.text", "Notes")
-            tab(.activity, "gauge.with.needle", "gauge.with.needle.fill", "Activity")
-            tab(.cleaning, "keyboard", "keyboard.fill", "Clean")
+            tab(.tools, "square.grid.2x2", "square.grid.2x2.fill", "Tools")
             Spacer()
             let jobs = model.activeJobs.count + model.queue.count
             if jobs > 0 || panel.showQueue {
