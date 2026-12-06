@@ -127,7 +127,7 @@ struct ProjectWizard: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
                 ForEach(model.templateList.filter { $0.matches(search) }) { t in
                     TemplateCard(template: t)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(d.templateID == t.id ? Color.accentColor : .clear, lineWidth: 3))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(d.templateID == t.id ? Theme.accent : .clear, lineWidth: 3))
                         .onTapGesture { d.templateID = t.id; d.settings = t.current.settings; d.mappings = [] }
                         .onTapGesture(count: 2) { d.templateID = t.id; d.settings = t.current.settings; d.step = 1 }
                         .accessibilityAction { d.templateID = t.id; d.settings = t.current.settings; d.mappings = [] }

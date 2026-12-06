@@ -302,7 +302,7 @@ struct ShelfPage: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 34)
-        .background(dropTargeted ? Theme.accent.opacity(0.08) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .background(dropTargeted ? Theme.accent.opacity(0.08) : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var grid: some View {
@@ -356,7 +356,7 @@ struct ShelfCard: View {
             Text(item.name).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
         }
         .padding(6)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
         // Pictures open in Mark Up; anything else is shown in Finder.
         .onTapGesture(count: 2) {
             if Self.imageExts.contains(ext) { MarkupController.shared.edit(url) } else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -382,7 +382,7 @@ struct ShelfCard: View {
         Group {
             if !exists {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.15))
+                    RoundedRectangle(cornerRadius: 8).fill(Theme.raised)
                     Image(systemName: "questionmark").foregroundStyle(.secondary)
                 }
                 .frame(height: 72)
@@ -401,7 +401,7 @@ struct ShelfCard: View {
                 .frame(height: 72)
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12))
+                    RoundedRectangle(cornerRadius: 8).fill(Theme.field)
                     VStack(spacing: 4) {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().frame(width: 36, height: 36)
                         Text(ext.uppercased()).font(.caption2).foregroundStyle(.secondary)
@@ -487,7 +487,7 @@ struct ScratchpadView: View {
                     }
                 }
                 .padding(.horizontal, 8).frame(height: 26)
-                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
                 Button { query = ""; store.addPad(); newName = store.selected?.name ?? ""; renaming = true } label: { Image(systemName: "plus") }
                     .help("New note").accessibilityLabel("New note")
                 Button { newName = store.selected?.name ?? ""; renaming = true } label: { Image(systemName: "pencil") }.help("Rename note").accessibilityLabel("Rename note")
@@ -505,7 +505,7 @@ struct ScratchpadView: View {
                         Button { store.doc.selectedID = pad.id } label: {
                             Text(pad.name).font(.callout.weight(on ? .semibold : .regular)).lineLimit(1)
                                 .padding(.horizontal, 10).frame(height: 26)
-                                .background(on ? Theme.accent.opacity(0.2) : Color.secondary.opacity(0.08), in: Capsule())
+                                .background(on ? Theme.accent.opacity(0.2) : Theme.surface, in: Capsule())
                                 .foregroundStyle(on ? Theme.accent : .primary)
                         }
                         .buttonStyle(.plain)

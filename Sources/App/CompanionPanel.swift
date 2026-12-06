@@ -11,6 +11,15 @@ enum Theme {
     static let failed = Color.red
     static let favorite = Color(red: 0.90, green: 0.33, blue: 0.44)  // heart rose #E5546F
     static func number(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .rounded) }
+
+    // Surfaces: three steps, not ten shades of grey. Primary (not secondary) keeps them neutral in both themes.
+    static let surface = Color.primary.opacity(0.055)      // cards and panes
+    static let field = Color.primary.opacity(0.085)        // search boxes, chips, inputs
+    static let raised = Color.primary.opacity(0.13)        // hover and pressed
+    static let stroke = Color.primary.opacity(0.09)
+    /// File and folder glyphs: quiet, so names lead and colour keeps its meaning.
+    static let glyph = Color.primary.opacity(0.45)
+    static let card: CGFloat = 12, control: CGFloat = 8
 }
 
 /// Icon button with a tooltip and a spoken label (icon-only controls must never be unlabeled).
@@ -103,7 +112,7 @@ struct CompanionPanel: View {
                         if jobs > 0 { Text("\(jobs)").font(Theme.number(11)) }
                     }
                     .padding(.horizontal, 7).frame(height: 24)
-                    .background(panel.showQueue ? Theme.accent.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
+                    .background(panel.showQueue ? Theme.accent.opacity(0.2) : Theme.field, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .help(panel.showQueue ? "Hide queue" : "Transfer queue")
@@ -148,16 +157,19 @@ struct CompanionPanel: View {
         return Button {
             if let p = k.page { model.companion.tab = .tools; panel.toolPage = p; panel.showQueue = false } else { k.run() }
         } label: {
-            Label(k.title.replacingOccurrences(of: "\n", with: " "), systemImage: k.icon)
-                .font(.callout.weight(on ? .semibold : .regular))
-                .padding(.horizontal, 12).frame(height: 30)
-                .background(on ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                .foregroundStyle(on ? Color.primary : .secondary)
+            // Icon only: with three tools pinned the labels pushed the last ones off the end of the bar,
+            // where nothing showed they were still there.
+            Image(systemName: k.icon)
+                .font(.system(size: 14, weight: on ? .semibold : .regular))
+                .frame(width: 34, height: 30)
+                .background(on ? Theme.field : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(on ? Theme.accent : .secondary)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu { Button("Move Back to Tools") { pinned.toggle(k) } }
         .help("\(k.title.replacingOccurrences(of: "\n", with: " ")) (right-click to move back to Tools)")
+        .accessibilityLabel(k.title.replacingOccurrences(of: "\n", with: " "))
         .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
     }
 
@@ -183,7 +195,7 @@ struct CompanionPanel: View {
                 .font(.callout.weight(on ? .semibold : .regular))
                 .padding(.horizontal, 12).frame(height: 30)
                 // Quiet selected state: a soft grey pill, no bright fill.
-                .background(on ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .background(on ? Theme.field : .clear, in: RoundedRectangle(cornerRadius: 9))
                 .foregroundStyle(on ? Color.primary : .secondary)
                 .contentShape(Rectangle())
         }
@@ -436,7 +448,7 @@ struct TransferPage: View {
                 Button { if on { model.companion.draft.filter.categories.remove(c) } else { model.companion.draft.filter.categories.insert(c) } } label: {
                     Label(c.rawValue.capitalized, systemImage: on ? "checkmark.circle.fill" : "circle")
                         .font(.caption).padding(.horizontal, 8).frame(height: 24)
-                        .background(on ? Theme.accent.opacity(0.2) : Color.secondary.opacity(0.1), in: Capsule())
+                        .background(on ? Theme.accent.opacity(0.2) : Theme.field, in: Capsule())
                         .foregroundStyle(on ? Theme.accent : .secondary)
                 }
                 .buttonStyle(.plain).accessibilityLabel("\(c.rawValue.capitalized) \(on ? "included" : "excluded")")
@@ -642,7 +654,7 @@ struct TemplateTiles: View {
                         Text(t.name).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity).padding(compact ? 5 : 8)
-                    .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                     .contentShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
@@ -695,7 +707,7 @@ struct FavoritesPage: View {
                             .pickerStyle(.menu).labelsHidden().fixedSize().help("Sort templates")
                     }
                     .padding(.horizontal, 8).frame(height: 30)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                     if let last = footage {
                         let selectedJob = model.jobs.first { $0.outputPath == last }
                         HStack(spacing: 8) {
@@ -1268,7 +1280,7 @@ struct CreateTemplatePage: View {
         VStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [7]))
-                .foregroundStyle(targeted ? Color.accentColor : .secondary.opacity(0.5))
+                .foregroundStyle(targeted ? Theme.accent : .secondary.opacity(0.5))
                 .frame(height: 200)
                 .overlay {
                     VStack(spacing: 6) {
@@ -1419,7 +1431,7 @@ struct DropScreen: View {
         RoundedRectangle(cornerRadius: 16)
             .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
             .foregroundStyle(over.wrappedValue ? Theme.accent : Color.secondary.opacity(0.5))
-            .background(RoundedRectangle(cornerRadius: 16).fill(over.wrappedValue ? Theme.accent.opacity(0.14) : Color.secondary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 16).fill(over.wrappedValue ? Theme.accent.opacity(0.14) : Theme.surface))
             .overlay {
                 VStack(spacing: 10) {
                     Image(systemName: icon).font(.system(size: 40, weight: .light)).foregroundStyle(over.wrappedValue ? Theme.accent : .secondary)

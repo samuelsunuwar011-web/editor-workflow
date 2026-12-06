@@ -211,7 +211,7 @@ struct PhotoPicker: View {
                     if searching { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 10).frame(height: 32)
-                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 8))
                 Picker("Source", selection: $source) {
                     ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -265,7 +265,7 @@ struct PhotoPicker: View {
                         ForEach(photos) { p in
                             Button { choose(p) } label: {
                                 VStack(spacing: 4) {
-                                    Color.secondary.opacity(0.1)
+                                    Theme.field
                                         .frame(height: 104)
                                         .overlay {
                                             AsyncImage(url: p.thumb) { $0.resizable().scaledToFill() } placeholder: { ProgressView().controlSize(.small) }

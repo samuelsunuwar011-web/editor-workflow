@@ -25,6 +25,7 @@ final class DownloadsModel: ObservableObject {
     private var icons: [String: NSImage] = [:]
     /// Spotlight: every downloaded file carries "where from" metadata, wherever the browser saved it.
     private var query: NSMetadataQuery?
+    private var started = false
     private var spotlight: [URL] = []
 
     static let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
@@ -54,7 +55,10 @@ final class DownloadsModel: ObservableObject {
     /// Watches the folder itself: a new or finished download changes it, and the list reloads right away.
     func start() {
         reload()
-        guard sources.isEmpty else { return }
+        // Guarding on `sources` alone let a Mac with no watchable folder add a second Spotlight query
+        // and another set of observers on every visit to the page.
+        guard !started else { return }
+        started = true
         for dir in Self.folders {
             let fd = open(dir.path, O_EVTONLY)
             guard fd >= 0 else { continue }
@@ -134,7 +138,7 @@ struct DownloadsView: View {
                     TextField("Search downloads", text: $m.search).textFieldStyle(.plain)
                 }
                 .padding(.horizontal, 8).frame(height: 28)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                 Button { NSWorkspace.shared.open(DownloadsModel.folder) } label: { Label("Open Folder", systemImage: "folder") }
             }
             Text("Drag a file out to put it anywhere: Resolve, a folder, an email.").font(.caption).foregroundStyle(.secondary)

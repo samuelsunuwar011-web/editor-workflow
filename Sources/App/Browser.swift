@@ -364,7 +364,7 @@ struct BrowserView: View {
         List(selection: $browser.selection) {
             ForEach(browser.entries) { e in
                 HStack {
-                    Image(systemName: e.isFolder ? "folder.fill" : "doc").foregroundStyle(e.isFolder ? Color.accentColor : .secondary)
+                    Image(systemName: e.isFolder ? "folder.fill" : "doc").foregroundStyle(Theme.glyph)
                     if renaming == e.id {
                         TextField("Name", text: $newFolderName, onCommit: { browser.rename(e.url, to: newFolderName); renaming = nil })
                     } else {
@@ -485,7 +485,7 @@ struct InlineBrowser: View {
                     }
                 }
                 .padding(.horizontal, 8).frame(height: 26)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
             }
             // Drives only; saved folders sit in one menu so the row never overflows.
             HStack(spacing: 5) {
@@ -522,7 +522,7 @@ struct InlineBrowser: View {
             }
             if let name = newName {
                 HStack(spacing: 6) {
-                    Image(systemName: renaming == nil ? "folder.badge.plus" : "pencil").foregroundStyle(Color.accentColor)
+                    Image(systemName: renaming == nil ? "folder.badge.plus" : "pencil").foregroundStyle(Theme.accent)
                     TextField(renaming == nil ? "Folder name" : "New name", text: Binding(get: { name }, set: { newName = $0 }))
                         .textFieldStyle(.roundedBorder).onSubmit(createFolder)
                     Button(renaming == nil ? "Create" : "Rename", action: createFolder).keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -536,7 +536,7 @@ struct InlineBrowser: View {
                         Button { browser.openFromSearch(h) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: h.isFolder ? "folder.fill" : Self.fileIcon(URL(fileURLWithPath: h.path)))
-                                    .foregroundStyle(h.isFolder ? Color.accentColor : .secondary)
+                                    .foregroundStyle(Theme.glyph)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(h.name).lineLimit(1)
                                     Text(URL(fileURLWithPath: h.parentPath).lastPathComponent).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -557,7 +557,7 @@ struct InlineBrowser: View {
                             let on = browser.selection.contains(e.id)
                             HStack(spacing: 8) {
                                 Image(systemName: e.isFolder ? "folder.fill" : Self.fileIcon(e.url))
-                                    .foregroundStyle(e.isFolder ? Color.accentColor : .secondary).frame(width: 18)
+                                    .foregroundStyle(on ? Theme.accent : Theme.glyph).frame(width: 18)
                                 Text(e.name).lineLimit(1)
                                 Spacer()
                                 if let b = e.bytes { Text(b.bytesText).font(.caption2).foregroundStyle(.secondary) }
@@ -598,7 +598,8 @@ struct InlineBrowser: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .frame(height: listHeight)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.45), in: RoundedRectangle(cornerRadius: Theme.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.control).strokeBorder(Theme.stroke))
             if let st = status {
                 Label(st.text, systemImage: st.icon)
                     .font(.callout.weight(st.ok ? .semibold : .regular))
@@ -606,9 +607,10 @@ struct InlineBrowser: View {
                     .lineLimit(1).truncationMode(.middle)
             }
         }
-        .padding(10)
+        .padding(12)
         .frame(maxWidth: .infinity)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: Theme.card).strokeBorder(Theme.stroke))
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             _ = providers.first?.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
@@ -715,7 +717,7 @@ struct InlineBrowser: View {
                 Text(brand ?? v.name).font(.caption.weight(on ? .semibold : .regular)).lineLimit(1).frame(maxWidth: 110)
             }
             .padding(.horizontal, 8).frame(height: 24)
-            .background(on ? Theme.accent.opacity(0.22) : Color.secondary.opacity(0.1), in: Capsule())
+            .background(on ? Theme.accent.opacity(0.22) : Theme.field, in: Capsule())
             .foregroundStyle(on ? Theme.accent : .primary)
         }
         .buttonStyle(.plain)

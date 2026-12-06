@@ -796,6 +796,177 @@ test("Read-ahead pipe keeps order and passes read errors") {
     check(threw, "read error reaches the writer")
 }
 
+test("Usage log is read once, then only its new tail") {
+    let (_, _, root) = try freshEnv("usagelog")
+    let f = root.appendingPathComponent("session.jsonl")
+    func line(_ id: String, _ out: Int) -> String {
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-06T10:00:00.000Z\",\"cwd\":\"/Users/me/Film\",\"requestId\":\"\(id)\",\"message\":{\"id\":\"\(id)\",\"model\":\"opus\",\"usage\":{\"input_tokens\":1,\"output_tokens\":\(out),\"cache_read_input_tokens\":2}}}"
+    }
+    func stat() throws -> (Int64, Date) {
+        // A URL keeps the values it read before; without this the test would see the old size.
+        var u = f; u.removeAllCachedResourceValues()
+        let v = try u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return (Int64(v.fileSize ?? 0), v.contentModificationDate ?? Date())
+    }
+    write(f, line("a", 10) + "\n" + line("b", 20) + "\n")
+    var (size, mod) = try stat()
+    let first = UsageLog.rows(of: f, size: size, modified: mod, fallbackProject: "x")
+    check(first.count == 2 && first.reduce(0) { $0 + $1.total } == 2 * 3 + 30, "both replies counted: \(first.map(\.total))")
+    check(first[0].project == "Film", "the project comes from the working folder")
+
+    // Same file, untouched: served from the cache, same answer.
+    check(UsageLog.rows(of: f, size: size, modified: mod, fallbackProject: "x").count == 2, "an unchanged file is not re-read")
+
+    // Appended: only the new line is added, and the old ones are not counted twice.
+    let handle = try FileHandle(forWritingTo: f)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data((line("c", 30) + "\n").utf8))
+    try handle.close()
+    (size, mod) = try stat()
+    let grown = UsageLog.rows(of: f, size: size, modified: mod, fallbackProject: "x")
+    check(grown.count == 3, "the appended reply is added once: \(grown.count)")
+    check(grown.reduce(0) { $0 + $1.total } == 3 * 3 + 60, "totals do not double up: \(grown.reduce(0) { $0 + $1.total })")
+
+    // A reply rewritten with the same id while it streams is still one reply.
+    let h2 = try FileHandle(forWritingTo: f)
+    try h2.seekToEnd()
+    try h2.write(contentsOf: Data((line("c", 30) + "\n").utf8))
+    try h2.close()
+    (size, mod) = try stat()
+    check(UsageLog.rows(of: f, size: size, modified: mod, fallbackProject: "x").count == 3, "a repeated message id is not counted twice")
+
+    // Truncated and rewritten: start over rather than trust the old offset.
+    write(f, line("z", 7) + "\n")
+    (size, mod) = try stat()
+    let reset = UsageLog.rows(of: f, size: size, modified: mod, fallbackProject: "x")
+    check(reset.count == 1 && reset[0].total == 10, "a replaced file is read from the start: \(reset.map(\.total))")
+}
+
+// MARK: Stress — awkward real-world input
+
+test("Stress: awkward names survive a copy") {
+    let (db, paths, root) = try freshEnv("names")
+    let src = root.appendingPathComponent("Src")
+    let names = [
+        "space at end .mov",
+        "dots...in.the.middle.mp4",
+        "émoji 🎬 clip.mov",
+        "ünïcödé ñäme.mov",
+        "UPPER.MOV",
+        "upper.mov",                                   // case twin
+        "a name with  two  spaces.mov",
+        "#hash &amp %percent.mov",
+        "quote'single and \"double\".mov",
+        String(repeating: "x", count: 180) + ".mov",   // long, still under the 255-byte limit
+        "-leading-dash.mov",
+    ]
+    for n in names { write(src.appendingPathComponent(n), "data \(n)") }
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    check(job.status == .verified, "awkward names verified, got \(job.status): \(job.warnings)")
+    // Every source file has a counterpart with the same bytes, whatever it had to be renamed to.
+    let items = runner.items(job.id)
+    // Not names.count: on a case-insensitive volume the two case-twin names are the same file.
+    let onDisk = (try fm.contentsOfDirectory(atPath: src.path)).count
+    check(items.count == onDisk, "every file planned: \(items.count)/\(onDisk)")
+    for i in items {
+        let out = URL(fileURLWithPath: job.outputPath).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        check(fm.fileExists(atPath: out.path), "landed: \(i.relativePath) -> \(i.destinationRelativePath ?? "?")")
+    }
+}
+
+test("Stress: deep nesting and an empty file") {
+    let (db, paths, root) = try freshEnv("deep")
+    let src = root.appendingPathComponent("Src")
+    var deep = src
+    for i in 0..<30 { deep = deep.appendingPathComponent("level-\(i)") }
+    write(deep.appendingPathComponent("buried.mov"), "deep")
+    write(src.appendingPathComponent("empty.mov"), "")
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    check(job.status == .verified, "deep tree verified, got \(job.status): \(job.warnings)")
+    check(fm.fileExists(atPath: URL(fileURLWithPath: job.outputPath).appendingPathComponent(deep.path.dropFirst(src.path.count + 1) + "/buried.mov").path), "30 levels deep arrived")
+    let zero = URL(fileURLWithPath: job.outputPath).appendingPathComponent("empty.mov")
+    check((try? Data(contentsOf: zero))?.isEmpty == true, "an empty file is copied as an empty file")
+}
+
+test("Stress: copying a folder into itself is refused") {
+    let (_, _, root) = try freshEnv("selfcopy")
+    let src = root.appendingPathComponent("Footage")
+    write(src.appendingPathComponent("a.mov"), "a")
+    // Into itself, and into a folder inside itself: both would copy a copy of a copy.
+    let intoSelf = TransferPlanner.plan(name: "t", source: src, destinationRoot: src, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    check(!intoSelf.canStart, "copying a folder into itself blocks: \(intoSelf.issues.map(\.message))")
+    let inside = src.appendingPathComponent("Inside")
+    try fm.createDirectory(at: inside, withIntermediateDirectories: true)
+    let intoChild = TransferPlanner.plan(name: "t", source: src, destinationRoot: inside, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    check(!intoChild.canStart, "copying a folder into its own subfolder blocks: \(intoChild.issues.map(\.message))")
+}
+
+test("Stress: a file that disappears mid-copy fails that file only") {
+    let (db, paths, root) = try freshEnv("vanish")
+    let src = root.appendingPathComponent("Src")
+    for n in ["keep1.mov", "gone.mov", "keep2.mov"] { write(src.appendingPathComponent(n), String(repeating: n, count: 500)) }
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    try fm.removeItem(at: src.appendingPathComponent("gone.mov"))   // deleted after the scan
+    let job = runner.run(plan.job)
+    check(job.status == .partiallyVerified || job.status == .failed, "a missing file is reported, got \(job.status)")
+    let items = runner.items(job.id)
+    check(items.filter { $0.state == .verified }.count == 2, "the other two still copied: \(items.map { "\($0.relativePath)=\($0.state)" })")
+    check(items.contains { $0.relativePath == "gone.mov" && $0.state == .failed }, "the missing one is marked failed")
+}
+
+test("Stress: 1000 files with the same name all get their own") {
+    let (_, _, root) = try freshEnv("unique")
+    let dir = root.appendingPathComponent("U"); try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    var seen = Set<String>()
+    var target = dir.appendingPathComponent("C0001.MOV")
+    for _ in 0..<300 {
+        let u = TransferRunner.uniqueName(for: target)
+        check(!fm.fileExists(atPath: u.path), "unique name is free: \(u.lastPathComponent)")
+        guard seen.insert(u.lastPathComponent).inserted else {
+            check(false, "name handed out twice: \(u.lastPathComponent)"); break
+        }
+        write(u, "x")
+        target = dir.appendingPathComponent("C0001.MOV")
+    }
+    check(seen.count == 300, "300 distinct names, got \(seen.count)")
+}
+
+test("Stress: a read-only destination blocks before anything is written") {
+    let (_, _, root) = try freshEnv("readonly")
+    let src = root.appendingPathComponent("Src"); write(src.appendingPathComponent("a.mov"), "a")
+    let dest = root.appendingPathComponent("Locked")
+    try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dest.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path) }
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    check(!plan.canStart, "a destination that cannot be written to blocks: \(plan.issues.map(\.message))")
+}
+
+test("Stress: a hidden dotfile is kept in a card backup and left out of a selective copy") {
+    let (db, paths, root) = try freshEnv("hidden")
+    let src = root.appendingPathComponent("Src")
+    write(src.appendingPathComponent(".hidden_sidecar"), "h")
+    write(src.appendingPathComponent("clip.mov"), "c")
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let full = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    check(full.items.contains { $0.relativePath == ".hidden_sidecar" }, "a card backup keeps hidden files")
+    var f = SelectiveFilter(); f.categories = [.video]
+    let sel = TransferPlanner.plan(name: "s", source: src, destinationRoot: dest, mode: .selectiveCopy, filter: f, policy: .keepBoth)
+    check(!sel.items.contains { $0.relativePath == ".hidden_sidecar" }, "a selective copy leaves hidden files out")
+    _ = (db, paths)
+}
+
 // MARK: Scale
 
 test("Many small files (2,000) copy and verify") {

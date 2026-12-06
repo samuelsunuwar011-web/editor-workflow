@@ -132,25 +132,16 @@ final class AIUsageModel: ObservableObject {
         }
 
         // Claude Code: one reply can appear on several lines while streaming; count each message id once.
-        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        // Transcripts run to hundreds of megabytes, so a file is parsed once and then only its new tail:
+        // the logs are append-only, and re-reading all of them every minute pinned a core.
         let fm = FileManager.default
         for dir in (try? fm.contentsOfDirectory(at: claudeDir, includingPropertiesForKeys: nil)) ?? [] {
-            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] where f.pathExtension == "jsonl" {
-                guard let mod = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, mod >= since,
-                      let data = try? Data(contentsOf: f, options: .mappedIfSafe) else { continue }
-                var seen = Set<String>()
-                for line in data.split(separator: UInt8(ascii: "\n")) where line.count > 40 {
-                    guard line.range(of: Data("\"usage\"".utf8)) != nil,
-                          let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                          let msg = o["message"] as? [String: Any], let u = msg["usage"] as? [String: Any],
-                          let ts = o["timestamp"] as? String, let date = iso.date(from: ts) else { continue }
-                    let key = (msg["id"] as? String ?? "") + (o["requestId"] as? String ?? "")
-                    guard seen.insert(key).inserted else { continue }
-                    func n(_ k: String) -> Int64 { (u[k] as? NSNumber)?.int64Value ?? 0 }
-                    let cached = n("cache_read_input_tokens")
-                    let total = n("input_tokens") + n("output_tokens") + n("cache_creation_input_tokens") + cached
-                    let project = (o["cwd"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } ?? projectName(fromClaudeDir: dir.lastPathComponent)
-                    add("Claude", date, total, cached, msg["model"] as? String ?? "unknown", project)
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])) ?? [] where f.pathExtension == "jsonl" {
+                guard let v = try? f.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                      let mod = v.contentModificationDate, mod >= since else { continue }
+                for r in UsageLog.rows(of: f, size: Int64(v.fileSize ?? 0), modified: mod,
+                                       fallbackProject: projectName(fromClaudeDir: dir.lastPathComponent)) {
+                    add("Claude", r.date, r.total, r.cached, r.model, r.project)
                 }
             }
         }
@@ -289,7 +280,7 @@ struct AIUsageView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
     func row(_ name: String, _ value: Int64, of total: Int64) -> some View {
@@ -336,7 +327,7 @@ struct AIUsageView: View {
                             let c = cal.dateComponents([.year, .month, .day], from: day)
                             let v = m.summary.days[UsageDay(y: c.year!, m: c.month!, d: c.day!)] ?? 0
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(day > today ? Color.clear : (v == 0 ? Color.secondary.opacity(0.15) : Theme.accent.opacity(0.25 + 0.75 * Double(v) / Double(top))))
+                                .fill(day > today ? Color.clear : (v == 0 ? Theme.raised : Theme.accent.opacity(0.25 + 0.75 * Double(v) / Double(top))))
                                 .frame(width: 12, height: 12)
                                 .help("\(day.formatted(date: .abbreviated, time: .omitted)): \(v.tokensText)")
                         }

@@ -201,7 +201,7 @@ struct CompletionCard: View {
             }
         }
         .padding(10)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     func stat(_ icon: String, _ value: String, _ label: String, _ tint: Color = .secondary) -> some View {

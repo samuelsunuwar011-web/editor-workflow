@@ -146,7 +146,7 @@ struct ToolGrid: View {
             VStack(spacing: 7) {
                 Image(systemName: k.icon).font(.system(size: size * 0.4))
                     .frame(width: size, height: size)
-                    .background(on ? Theme.accent.opacity(0.85) : Color.secondary.opacity(0.15), in: Circle())
+                    .background(on ? Theme.accent.opacity(0.85) : Theme.raised, in: Circle())
                     .foregroundStyle(on ? Color.black : Color.primary)
                 Text(title).font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2).frame(height: 30, alignment: .top)
             }

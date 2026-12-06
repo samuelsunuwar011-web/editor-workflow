@@ -24,7 +24,7 @@ struct TemplatesView: View {
                     TextField("Search", text: $search).textFieldStyle(.plain)
                 }
                 .padding(.horizontal, 8).frame(width: 240, height: 28)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                 if !categories.isEmpty {
                     Picker("Category", selection: $category) {
                         Text("All").tag("")
@@ -100,7 +100,7 @@ struct DrpDropZone: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 12)
             .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [6]))
-            .foregroundStyle(targeted ? Color.accentColor : .secondary.opacity(0.5))
+            .foregroundStyle(targeted ? Theme.accent : .secondary.opacity(0.5))
             .frame(height: compact ? 56 : 110)
             .overlay {
                 VStack(spacing: 4) {
@@ -171,7 +171,7 @@ struct TemplateCard: View {
             Text(template.category.isEmpty ? " " : template.category).font(.caption).foregroundStyle(.secondary).lineLimit(1)  // keeps cards the same height
         }
         .padding(8)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
         .help(template.lastUsed.map { "v\(template.current.number) · used \($0.formatted(.relative(presentation: .named)))" } ?? "v\(template.current.number) · not used yet")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -425,7 +425,7 @@ struct TemplateDetailView: View {
                 .help("Nothing is created. Studio automation runs only steps proven on your Resolve version.")
             Text(ProjectStore.checklist(for: s, version: draft)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
             let essentialMissing = draft.assets.filter { $0.essential && $0.status == .knownMissing }
             if !essentialMissing.isEmpty { Label("\(essentialMissing.count) essential asset(s) missing", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.attention) }
         }

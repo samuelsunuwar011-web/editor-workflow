@@ -87,7 +87,7 @@ struct HomeView: View {
                         TextField("Search templates", text: $search).textFieldStyle(.plain)
                     }
                     .padding(.horizontal, 8).frame(width: 260, height: 30)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                     Spacer()
                     Button { model.selection = .transfers } label: { Label("Copy footage", systemImage: "sdcard") }.controlSize(.large)
                     Button { model.wizardTemplateID = nil; model.showWizard = true } label: { Label("New project", systemImage: "film.stack") }

@@ -147,7 +147,7 @@ struct ProcessMonitorView: View {
                     TextField("Search apps", text: $model.search).textFieldStyle(.plain)
                 }
                 .padding(.horizontal, 8).frame(height: 28)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                 Spacer()
                 Text("\(model.apps.count) apps, \(ActivityApp(id: 0, name: "", memKB: model.totalKB, cpu: 0).memText) in use")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
