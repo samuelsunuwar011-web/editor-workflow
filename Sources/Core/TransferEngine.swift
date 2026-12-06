@@ -230,6 +230,10 @@ enum TransferPlanner {
             if m.canonical.path == destRoot.path {
                 issues.append(.init(level: .block, message: "The second drive is the same folder as the first. Choose a different one."))
             }
+            let mp = m.canonical.path, sp = src.path
+            if mp == sp || mp.hasPrefix(sp + "/") || sp.hasPrefix(mp + "/") {
+                issues.append(.init(level: .block, message: "The second drive is inside the footage being copied. Choose a folder outside it."))
+            }
             if let free = freeSpace?(m) ?? job.mirrorVolume?.available, free > 0,
                Int64(Double(job.totalBytes) * 1.05) + 50_000_000 > free {
                 issues.append(.init(level: .block, message: "Not enough space on the second drive: \(free.bytesText) free."))
@@ -313,8 +317,16 @@ enum TransferPlanner {
     /// Two jobs must not run against each other: same output folder, or one writing inside the other's source.
     static func overlaps(_ a: TransferJob, _ b: TransferJob) -> Bool {
         func inside(_ x: String, _ y: String) -> Bool { x == y || x.hasPrefix(y.hasSuffix("/") ? y : y + "/") }
-        return inside(a.outputPath, b.outputPath) || inside(b.outputPath, a.outputPath)
-            || inside(a.outputPath, b.sourcePath) || inside(b.outputPath, a.sourcePath)
+        // Each job writes to its destination and, when asked for, a second drive. Two jobs clash when
+        // any place one writes to meets a place the other writes to or reads from.
+        let aw = [a.outputPath, a.mirrorPath].compactMap { $0 }, bw = [b.outputPath, b.mirrorPath].compactMap { $0 }
+        for x in aw {
+            for y in bw where inside(x, y) || inside(y, x) { return true }
+            // Either way round: writing above a folder another job reads from is just as bad as writing into it.
+            if inside(x, b.sourcePath) || inside(b.sourcePath, x) { return true }
+        }
+        for y in bw where inside(y, a.sourcePath) || inside(a.sourcePath, y) { return true }
+        return false
     }
 
     /// Remaining (not yet verified) files of `job`, re-planned onto another destination, e.g. after "destination full".
@@ -563,6 +575,7 @@ final class TransferRunner {
                 if scope == .missingOnly {
                     item.state = .skippedExisting; item.destinationRelativePath = item.relativePath
                     item.message = "Already at the destination; only missing files are copied."
+                    mirrorSkipped(&item, from: dst, root: mirrorRoot, expect: nil)
                     return item
                 }
                 var sh: String?, dh: String?
@@ -573,6 +586,7 @@ final class TransferRunner {
                         item.state = .skippedIdentical; item.sourceHash = sh; item.destinationHash = dh
                         item.destinationRelativePath = item.relativePath
                         item.message = "Identical file already at the destination; skipped."
+                        mirrorSkipped(&item, from: dst, root: mirrorRoot, expect: dh)
                         return item
                     }
                 }
@@ -585,6 +599,7 @@ final class TransferRunner {
                 case .skipExisting:
                     item.state = .skippedExisting; item.destinationRelativePath = item.relativePath
                     item.message = "Existing file kept; not copied."
+                    mirrorSkipped(&item, from: dst, root: mirrorRoot, expect: nil)
                     return item
                 case .replace:
                     break
@@ -728,6 +743,14 @@ final class TransferRunner {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
                           userInfo: [NSLocalizedDescriptionKey: "Cannot copy \(src.lastPathComponent): \(String(cString: strerror(errno)))"])
         }
+    }
+
+    /// A file that needed no copying still belongs on the second drive.
+    private func mirrorSkipped(_ item: inout TransferItem, from existing: URL, root: URL?, expect: String?) {
+        guard let root, let rel = item.destinationRelativePath else { return }
+        let r = mirrorFile(existing, rel: rel, to: root, expect: expect)
+        item.mirrorOK = r.ok
+        if let note = r.note { item.message = [item.message, note].compactMap { $0 }.joined(separator: " ") }
     }
 
     /// Writes a file that already landed on the first drive onto the second one. The source card is never

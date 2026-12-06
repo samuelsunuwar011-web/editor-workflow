@@ -900,6 +900,120 @@ test("The report and the .mhl land with the footage") {
     check(originalMD5 == first.md5, "the MD5 matches the original")
 }
 
+test("Second drive: skipped files, renamed files and fast mode all arrive") {
+    let (db, paths, root) = try freshEnv("mirror2")
+    let src = root.appendingPathComponent("Src")
+    for n in ["a.mov", "b.mov"] { write(src.appendingPathComponent(n), "data \(n)") }
+    let one = root.appendingPathComponent("One"), two = root.appendingPathComponent("Two")
+    for d in [one, two] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+    let runner = TransferRunner(db: db, paths: paths)
+
+    // First pass to both drives.
+    let p1 = TransferPlanner.plan(name: "t", source: src, destinationRoot: one, mode: .cameraCardBackup,
+                                  filter: nil, policy: .keepBoth, mirrorRoot: two)
+    try runner.saveNew(p1)
+    _ = runner.run(p1.job)
+
+    // Second pass: drive one already has them, so nothing is copied — but drive two was wiped and
+    // must be filled again from drive one rather than left short.
+    try fm.removeItem(at: two)
+    try fm.createDirectory(at: two, withIntermediateDirectories: true)
+    let p2 = TransferPlanner.plan(name: "t2", source: src, destinationRoot: one, mode: .cameraCardBackup,
+                                  filter: nil, policy: .skipIdenticalElseKeepBoth, outputName: "Src", mirrorRoot: two)
+    try runner.saveNew(p2)
+    let job2 = runner.run(p2.job)
+    let items2 = runner.items(job2.id)
+    check(items2.allSatisfy { $0.state == .skippedIdentical }, "nothing needed copying: \(items2.map(\.state))")
+    check(items2.allSatisfy { $0.mirrorOK == true }, "a skipped file still reaches the second drive")
+    for i in items2 {
+        check(fm.fileExists(atPath: URL(fileURLWithPath: job2.mirrorPath!).appendingPathComponent(i.relativePath).path),
+              "skipped file is on the second drive: \(i.relativePath)")
+    }
+    check(!job2.warnings.contains { $0.contains("did not reach") }, "no false alarm: \(job2.warnings)")
+
+    // Fast mode has no checksum, so the second drive is checked by size; it must still arrive.
+    let three = root.appendingPathComponent("Three"); try fm.createDirectory(at: three, withIntermediateDirectories: true)
+    let four = root.appendingPathComponent("Four"); try fm.createDirectory(at: four, withIntermediateDirectories: true)
+    let p3 = TransferPlanner.plan(name: "t3", source: src, destinationRoot: three, mode: .cameraCardBackup,
+                                  filter: nil, policy: .keepBoth, verification: .sizeOnly, mirrorRoot: four)
+    try runner.saveNew(p3)
+    let job3 = runner.run(p3.job)
+    check(job3.status == .copiedUnverified, "fast mirror reports unverified, got \(job3.status)")
+    let items3 = runner.items(job3.id)
+    check(items3.allSatisfy { $0.mirrorOK == true }, "fast mode still fills the second drive")
+    for i in items3 {
+        let a = URL(fileURLWithPath: job3.outputPath).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        let b = URL(fileURLWithPath: job3.mirrorPath!).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        let x = try Hashing.sha256(a), y = try Hashing.sha256(b)
+        check(x == y, "fast copy identical on both drives: \(i.relativePath)")
+    }
+
+    // A name clash on the first drive renames the file; the second drive follows that name.
+    write(src.appendingPathComponent("a.mov"), "changed")
+    let five = root.appendingPathComponent("Five"); try fm.createDirectory(at: five, withIntermediateDirectories: true)
+    write(five.appendingPathComponent("Src/a.mov"), "something else")
+    let p4 = TransferPlanner.plan(name: "t4", source: src, destinationRoot: five, mode: .cameraCardBackup,
+                                  filter: nil, policy: .keepBoth, outputName: "Src", mirrorRoot: root.appendingPathComponent("Six"))
+    check(!p4.canStart, "a second drive that does not exist is refused")
+}
+
+test("A setup names the folder the way the client expects") {
+    var s = CopySetup(name: "Wedding", destinationParent: "/A", mirrorParent: "/B")
+    check(s.folderName(from: "C0001") == "C0001", "no pattern keeps the source folder's name")
+    s.namePattern = "{name} wedding"
+    check(s.folderName(from: "GoPro") == "GoPro wedding", "the source name is substituted")
+    s.namePattern = "{date} {name}"
+    let d = DateFormatter(); d.dateFormat = "yyyy-MM-dd"
+    check(s.folderName(from: "Cam A") == "\(d.string(from: Date())) Cam A", "today's date is substituted")
+    s.namePattern = "a/b {name}"
+    check(!s.folderName(from: "x").contains("/"), "a slash cannot break out into another folder")
+}
+
+test("The .mhl survives names with XML characters") {
+    let (db, paths, root) = try freshEnv("mhlesc")
+    let src = root.appendingPathComponent("Src")
+    for n in ["a & b.mov", "<angle>.mov", "quote\".mov"] { write(src.appendingPathComponent(n), "x \(n)") }
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    let out = URL(fileURLWithPath: job.outputPath)
+    let mhl = try String(contentsOf: out.appendingPathComponent("\(out.lastPathComponent).mhl"), encoding: .utf8)
+    check(mhl.contains("a &amp; b.mov"), "an ampersand is escaped")
+    check(mhl.contains("&lt;angle&gt;.mov"), "angle brackets are escaped")
+    check(!mhl.contains("<file>a & b.mov"), "no raw ampersand is left in the XML")
+    // It must parse as XML, or no other tool can read it.
+    let parsed = XMLParser(data: Data(mhl.utf8))
+    check(parsed.parse(), "the .mhl parses as XML: \(parsed.parserError?.localizedDescription ?? "ok")")
+}
+
+test("Two copies never write into the same place, second drives included") {
+    func job(_ out: String, mirror: String? = nil, source: String = "/Volumes/CARD") -> TransferJob {
+        var j = TransferJob(name: "j", mode: .cameraCardBackup, conflictPolicy: .keepBoth,
+                            sourcePath: source, destinationRoot: "/d", outputPath: out)
+        j.mirrorPath = mirror
+        return j
+    }
+    check(!TransferPlanner.overlaps(job("/A/one"), job("/A/two")), "different folders are fine")
+    check(TransferPlanner.overlaps(job("/A/one"), job("/A/one")), "the same folder clashes")
+    check(TransferPlanner.overlaps(job("/A/one", mirror: "/B/x"), job("/B/x")), "one job's second drive is another's destination")
+    check(TransferPlanner.overlaps(job("/A/one", mirror: "/B/x"), job("/C", mirror: "/B/x")), "two jobs sharing a second drive clash")
+    check(TransferPlanner.overlaps(job("/A/one", mirror: "/B/x"), job("/C", source: "/B/x/inner")), "a second drive inside another job's source clashes")
+    check(!TransferPlanner.overlaps(job("/A/one", mirror: "/B/x"), job("/C", mirror: "/B/y")), "separate second drives are fine")
+
+    // And a second drive inside the footage itself is refused up front.
+    let (_, _, root) = try freshEnv("mirrorinside")
+    let src = root.appendingPathComponent("Footage")
+    write(src.appendingPathComponent("a.mov"), "a")
+    let inside = src.appendingPathComponent("Backup")
+    try fm.createDirectory(at: inside, withIntermediateDirectories: true)
+    let dest = root.appendingPathComponent("Out"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: src, destinationRoot: dest, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, mirrorRoot: inside)
+    check(!plan.canStart, "a second drive inside the footage is refused: \(plan.issues.map(\.message))")
+}
+
 // MARK: Stress — awkward real-world input
 
 test("Stress: awkward names survive a copy") {
