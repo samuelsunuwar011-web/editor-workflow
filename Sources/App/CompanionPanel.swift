@@ -178,7 +178,7 @@ struct CompanionPanel: View {
         return Button {
             // Coming from a project setup, Copy carries that footage, so the two pages work as one flow.
             if t == .transfer, model.companion.draft.sources.isEmpty, let src = model.companion.handoff?.mediaSource {
-                var d = TransferDraft()
+                var d = model.companion.freshDraft()
                 d.sources = [src]
                 d.stage = .destination
                 d.policy = model.settings.conflictPolicy
@@ -584,7 +584,7 @@ struct TransferPage: View {
                     }
                     Button(role: .destructive) { draftJobs.forEach { model.cancel($0) } } label: { Label("Stop", systemImage: "stop.fill") }
                     Spacer()
-                    Button { model.companion.draft = TransferDraft(mode: draft.mode) } label: { Label("Copy another", systemImage: "plus") }
+                    Button { model.companion.draft = model.companion.freshDraft(mode: draft.mode) } label: { Label("Copy another", systemImage: "plus") }
                         .help("Set up another copy. This one keeps running.")
                 }
                 Text(draftJobs.first(where: { $0.status == .interrupted })?.warnings.last ?? "You can close this panel. The copy keeps going.")
@@ -597,7 +597,7 @@ struct TransferPage: View {
             HandoffSection(jobIDs: draft.jobIDs)
             HStack {
                 Spacer()
-                Button { model.companion.draft = TransferDraft(mode: draft.mode); model.companion.handoff = nil } label: { Label("Copy More", systemImage: "plus") }
+                Button { model.companion.draft = model.companion.freshDraft(mode: draft.mode); model.companion.handoff = nil } label: { Label("Copy More", systemImage: "plus") }
                     .buttonStyle(.borderedProminent)
                     .help("Start another copy")
             }
@@ -1114,7 +1114,7 @@ struct ProjectSetupView: View {
     /// Sends this footage to the Copy tab. This page never copies.
     func copyFirst() {
         guard let src = h.mediaSource else { model.companion.tab = .transfer; return }
-        var d = TransferDraft()
+        var d = model.companion.freshDraft()
         d.sources = [src]
         d.stage = .destination
         d.policy = model.settings.conflictPolicy

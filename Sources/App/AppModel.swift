@@ -295,7 +295,7 @@ final class AppModel: ObservableObject {
         let brand = CameraCard.detect(root)
         cardBrands[v.mountPath] = brand
         guard draftIsIdle else { return }
-        var d = TransferDraft(mode: brand != nil ? .cameraCardBackup : companion.draft.mode)
+        var d = companion.freshDraft(mode: brand != nil ? .cameraCardBackup : companion.draft.mode)
         d.sources = [root.path]
         d.outputName = CameraCard.folderName(volumeName: v.name, brand: brand)
         d.destinationParent = companion.draft.destinationParent ?? recentPairs.first?.destination
@@ -822,6 +822,7 @@ final class AppModel: ObservableObject {
 
     /// Creates the proposed folder (if several sources), queues every plan, and remembers the job IDs for the completion card.
     func startDraft(_ plans: [TransferPlan]) {
+        companion.lastVerification = companion.draft.verification   // the next copy starts the same way
         var ids: [UUID] = []
         for p in plans where enqueue(p) { ids.append(p.job.id) }
         companion.draft.jobIDs = ids

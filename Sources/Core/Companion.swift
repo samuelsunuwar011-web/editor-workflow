@@ -121,6 +121,15 @@ struct ProjectHandoff: Codable, Equatable {
 struct CompanionState: Codable, Equatable {
     var tab: CompanionTab = .transfer
     var draft = TransferDraft()
+    /// The checking choice last used, so a new copy does not quietly fall back to checksums.
+    var lastVerification: VerificationPolicy?
+
+    /// A fresh route that keeps that choice.
+    func freshDraft(mode: TransferMode = .cameraCardBackup) -> TransferDraft {
+        var d = TransferDraft(mode: mode)
+        if let v = lastVerification { d.verification = v }
+        return d
+    }
     var handoff: ProjectHandoff?
     var sourceBrowserPath: String?
     var destinationBrowserPath: String?
