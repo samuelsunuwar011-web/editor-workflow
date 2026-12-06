@@ -165,6 +165,10 @@ struct TransferItem: Codable, Identifiable {
     var policy: ConflictPolicy?
     var sourceHash: String?
     var destinationHash: String?
+    /// Second drive: nil when none was asked for, true when the file got there and matched.
+    var mirrorOK: Bool?
+    /// MD5 of the source, for the .mhl other post tools read. SHA-256 is what the app itself verifies with.
+    var md5: String?
     var message: String?
 }
 
@@ -200,6 +204,11 @@ struct TransferJob: Codable, Identifiable {
     var directories: [String] = []
     /// nil (old jobs, or "copy everything") means the conflict rule decides for every file.
     var scope: CopyScope?
+    /// Second drive, written in the same pass. The card is read once; the backup is made from the
+    /// first copy, so the card can come out as soon as the primary is done.
+    var mirrorPath: String?
+    var mirrorVolume: VolumeIdentity?
+    var mirroredFiles: Int?
 }
 
 // MARK: - Templates

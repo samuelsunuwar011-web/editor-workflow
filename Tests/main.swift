@@ -842,6 +842,64 @@ test("Usage log is read once, then only its new tail") {
     check(reset.count == 1 && reset[0].total == 10, "a replaced file is read from the start: \(reset.map(\.total))")
 }
 
+test("Second drive: one read of the card, both copies verified") {
+    let (db, paths, root) = try freshEnv("mirror")
+    let card = makeCard(root)
+    let a = root.appendingPathComponent("Drive A"), b = root.appendingPathComponent("Drive B")
+    for d in [a, b] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+    let plan = TransferPlanner.plan(name: "t", source: card, destinationRoot: a, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, mirrorRoot: b)
+    check(plan.canStart, "a second drive is allowed: \(plan.issues.map(\.message))")
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    check(job.status == .verified, "both copies verified, got \(job.status): \(job.warnings)")
+    let items = runner.items(job.id)
+    check(items.allSatisfy { $0.mirrorOK == true }, "every file reached the second drive")
+    check(job.mirroredFiles == items.count, "the count is reported: \(String(describing: job.mirroredFiles))")
+    for i in items {
+        let one = URL(fileURLWithPath: job.outputPath).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        let two = URL(fileURLWithPath: job.mirrorPath!).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        check(fm.fileExists(atPath: two.path), "on the second drive: \(i.relativePath)")
+        let x = try Hashing.sha256(one), y = try Hashing.sha256(two)
+        check(x == y, "both copies identical: \(i.relativePath)")
+    }
+    // The same folder twice is refused, and so is a second drive that is not there.
+    let same = TransferPlanner.plan(name: "t", source: card, destinationRoot: a, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, mirrorRoot: a)
+    check(!same.canStart, "the same folder twice is refused")
+    let gone = TransferPlanner.plan(name: "t", source: card, destinationRoot: a, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, mirrorRoot: root.appendingPathComponent("Not here"))
+    check(!gone.canStart, "a second drive that is not connected is refused")
+}
+
+test("The report and the .mhl land with the footage") {
+    let (db, paths, root) = try freshEnv("report")
+    let card = makeCard(root)
+    let dest = root.appendingPathComponent("SSD"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: card, destinationRoot: dest, mode: .cameraCardBackup, filter: nil, policy: .keepBoth)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    let out = URL(fileURLWithPath: job.outputPath)
+    check(fm.fileExists(atPath: out.appendingPathComponent("Copy report.csv").path), "the report sits with the footage")
+    let mhlURL = out.appendingPathComponent("\(out.lastPathComponent).mhl")
+    check(fm.fileExists(atPath: mhlURL.path), "an .mhl sits with the footage")
+    let mhl = try String(contentsOf: mhlURL, encoding: .utf8)
+    check(mhl.hasPrefix("<?xml version=\"1.0\""), "the .mhl is XML")
+    check(mhl.contains("<hashlist version=\"1.1\">") && mhl.hasSuffix("</hashlist>\n"), "the hashlist is closed")
+    let items = runner.items(job.id)
+    check(items.allSatisfy { ($0.md5?.count ?? 0) == 32 }, "every file has an MD5 for the .mhl")
+    for i in items where i.state.isDone {
+        check(mhl.contains("<md5>\(i.md5!)</md5>"), "the .mhl carries the checksum of \(i.relativePath)")
+        check(mhl.contains("<size>\(i.bytes)</size>"), "and its size")
+    }
+    // The MD5 really is the file's, not a placeholder.
+    let first = items.first { $0.state.isDone }!
+    let originalMD5 = try Hashing.both(card.appendingPathComponent(first.relativePath)).md5
+    check(originalMD5 == first.md5, "the MD5 matches the original")
+}
+
 // MARK: Stress — awkward real-world input
 
 test("Stress: awkward names survive a copy") {

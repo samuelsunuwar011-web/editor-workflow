@@ -34,6 +34,16 @@ struct TransferPlan {
 enum Hashing {
     static let chunk = 8 * 1024 * 1024
 
+    /// Both digests in one read: SHA-256 is what the app verifies with, MD5 is what an .mhl carries.
+    static func both(_ url: URL) throws -> (sha256: String, md5: String) {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        var sha = SHA256(), md5 = Insecure.MD5()
+        while let d = try h.read(upToCount: chunk), !d.isEmpty { sha.update(data: d); md5.update(data: d) }
+        return (sha.finalize().map { String(format: "%02x", $0) }.joined(),
+                md5.finalize().map { String(format: "%02x", $0) }.joined())
+    }
+
     static func sha256(_ url: URL) throws -> String {
         let h = try FileHandle(forReadingFrom: url)
         defer { try? h.close() }
@@ -87,7 +97,7 @@ enum TransferPlanner {
     static func plan(name: String, source: URL, destinationRoot: URL, mode: TransferMode, filter: SelectiveFilter?,
                      policy: ConflictPolicy, freeSpace: ((URL) -> Int64?)? = nil, only: Set<String>? = nil,
                      verification: VerificationPolicy = .sha256, outputName: String? = nil,
-                     allowMissingDestination: Bool = false, scope: CopyScope = .all) -> TransferPlan {
+                     allowMissingDestination: Bool = false, scope: CopyScope = .all, mirrorRoot: URL? = nil) -> TransferPlan {
         let fm = FileManager.default
         var src = source.canonical
         // A not-yet-created destination is fine when its parent exists (it is created when the copy starts).
@@ -207,6 +217,22 @@ enum TransferPlanner {
                 issues.append(.init(level: .block, message: "Not enough space: needs \(needed.bytesText) including 5% headroom, \(free.bytesText) free on destination."))
             } else if let cap = dstVol?.capacity, cap > 0, free - job.totalBytes < cap / 10 {
                 issues.append(.init(level: .warn, message: "The destination will be nearly full after this copy (\((free - job.totalBytes).bytesText) left)."))
+            }
+        }
+        if let m = mirrorRoot?.canonical {
+            job.mirrorPath = m.appendingPathComponent(output.lastPathComponent).path
+            job.mirrorVolume = Volumes.identity(of: fm.fileExists(atPath: m.path) ? m : m.deletingLastPathComponent())
+            if !fm.fileExists(atPath: m.path) {
+                issues.append(.init(level: .block, message: "The second drive's folder is not available: \(m.path)"))
+            } else if !fm.isWritableFile(atPath: m.path) {
+                issues.append(.init(level: .block, message: "No write permission on the second drive: \(m.path)"))
+            }
+            if m.canonical.path == destRoot.path {
+                issues.append(.init(level: .block, message: "The second drive is the same folder as the first. Choose a different one."))
+            }
+            if let free = freeSpace?(m) ?? job.mirrorVolume?.available, free > 0,
+               Int64(Double(job.totalBytes) * 1.05) + 50_000_000 > free {
+                issues.append(.init(level: .block, message: "Not enough space on the second drive: \(free.bytesText) free."))
             }
         }
         if fm.fileExists(atPath: output.path) {
@@ -406,6 +432,19 @@ final class TransferRunner {
             persist(job); return job
         }
 
+        // The second drive, re-anchored the same way as the first; it may have been plugged in elsewhere.
+        var mirrorRoot: URL?
+        if let mp = job.mirrorPath {
+            if let mv = job.mirrorVolume, let remapped = Volumes.remap(mp, from: mv) { mirrorRoot = URL(fileURLWithPath: remapped) }
+            else if job.mirrorVolume == nil { mirrorRoot = URL(fileURLWithPath: mp) }
+            if let m = mirrorRoot {
+                do { try fm.createDirectory(at: m, withIntermediateDirectories: true) }
+                catch { job.warnings.append("The second drive could not be prepared: \(error.localizedDescription)"); mirrorRoot = nil }
+            } else {
+                job.warnings.append("The second drive is not connected; only the first copy was made.")
+            }
+        }
+
         var items = self.items(job.id)
         job.copiedBytes = items.filter { $0.state.isDone }.reduce(0) { $0 + $1.bytes }
         job.doneFiles = items.filter { $0.state.isDone }.count
@@ -446,6 +485,7 @@ final class TransferRunner {
                                          policy: item.policy ?? snapshot.conflictPolicy,
                                          sizeOnly: snapshot.verification == .sizeOnly,
                                          scope: snapshot.scope ?? .all,
+                                         mirrorRoot: mirrorRoot,
                                          metaError: { msg in
                                              lock.lock()
                                              if job.metadataNotPreserved.count < 200 { job.metadataNotPreserved.append(msg) }
@@ -493,6 +533,12 @@ final class TransferRunner {
             if items.isEmpty { job.warnings.append("No files were recorded for this job.") }
             job.finished = Date()
         }
+        if mirrorRoot != nil {
+            let done = items.filter { $0.mirrorOK == true }.count
+            let missed = items.filter { $0.state.isDone && $0.mirrorOK != true }.count
+            job.mirroredFiles = done
+            if missed > 0 { job.warnings.append("\(missed) file(s) did not reach the second drive. The first copy is unaffected.") }
+        }
         job.manifestPath = try? writeManifest(job, items)
         persist(job)
         progress(job)
@@ -502,7 +548,7 @@ final class TransferRunner {
     private func persist(_ job: TransferJob) { try? db.save("job", id: job.id.uuidString, job) }
 
     private func copy(_ itemIn: TransferItem, srcRoot: URL, outRoot: URL, policy: ConflictPolicy, sizeOnly: Bool = false,
-                      scope: CopyScope, metaError: (String) -> Void,
+                      scope: CopyScope, mirrorRoot: URL? = nil, metaError: (String) -> Void,
                       isCancelled: () -> Bool, activity: (String, String) -> Void = { _, _ in }) -> TransferItem {
         var item = itemIn
         let fm = FileManager.default
@@ -575,7 +621,8 @@ final class TransferRunner {
                 } else {
                     // Still read both sides: a clone shares the original's blocks, but nothing may claim
                     // "verified" without having compared what is actually on disk.
-                    let sh = try Hashing.sha256(src), dh = try Hashing.sha256(temp)
+                    let (sh, md5) = try Hashing.both(src), dh = try Hashing.sha256(temp)
+                    item.md5 = md5
                     guard sh == dh else {
                         try? fm.removeItem(at: temp)
                         item.state = .failed
@@ -587,6 +634,11 @@ final class TransferRunner {
                 if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
                 dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
                 item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
+            if let m = mirrorRoot, let rel = item.destinationRelativePath {
+                let r = mirrorFile(dst, rel: rel, to: m, expect: sizeOnly ? nil : item.destinationHash)
+                item.mirrorOK = r.ok
+                if let note = r.note { item.message = [item.message, note].compactMap { $0 }.joined(separator: " ") }
+            }
                 item.state = sizeOnly ? .copiedUnverified : .verified
                 item.message = sizeOnly ? "Cloned on the same volume; no checksum was taken."
                                         : "Cloned on the same volume: no data was written, and both sides were checksummed."
@@ -613,12 +665,19 @@ final class TransferRunner {
                 if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
                 dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
                 item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
+            if let m = mirrorRoot, let rel = item.destinationRelativePath {
+                let r = mirrorFile(dst, rel: rel, to: m, expect: sizeOnly ? nil : item.destinationHash)
+                item.mirrorOK = r.ok
+                if let note = r.note { item.message = [item.message, note].compactMap { $0 }.joined(separator: " ") }
+            }
                 item.state = .copiedUnverified
                 item.message = "Copied at full speed and the size matches; no checksum was taken."
                 return item
             }
 
-            let srcHash = try streamCopy(from: src, to: temp, isCancelled: isCancelled)
+            var md5: String?
+            let srcHash = try streamCopy(from: src, to: temp, mirrorMD5: &md5, isCancelled: isCancelled)
+            item.md5 = md5
             guard let srcHash else { try? fm.removeItem(at: temp); item.state = .pending; return item }
             afterWrite?(temp)
             // The camera or another app changed the file while it was read: the copy is not a faithful snapshot.
@@ -640,6 +699,11 @@ final class TransferRunner {
             if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
             dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
             item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
+            if let m = mirrorRoot, let rel = item.destinationRelativePath {
+                let r = mirrorFile(dst, rel: rel, to: m, expect: sizeOnly ? nil : item.destinationHash)
+                item.mirrorOK = r.ok
+                if let note = r.note { item.message = [item.message, note].compactMap { $0 }.joined(separator: " ") }
+            }
             item.state = .verified
             if item.destinationRelativePath != item.relativePath { item.message = "Saved as \(dst.lastPathComponent) (name conflict)." }
         } catch {
@@ -666,8 +730,37 @@ final class TransferRunner {
         }
     }
 
+    /// Writes a file that already landed on the first drive onto the second one. The source card is never
+    /// read again: the backup is made from the fresh copy, so the card can come out as soon as the first
+    /// copy is done. Checked against the same checksum when there is one, by size otherwise.
+    private func mirrorFile(_ landed: URL, rel: String, to root: URL, expect: String?) -> (ok: Bool, note: String?) {
+        let fm = FileManager.default
+        let dst = root.appendingPathComponent(rel)
+        do {
+            if fm.fileExists(atPath: dst.path), let expect, (try? Hashing.sha256(dst)) == expect {
+                return (true, nil)                      // an earlier run already put it there
+            }
+            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let temp = dst.deletingLastPathComponent().appendingPathComponent(".\(dst.lastPathComponent).ewpart")
+            try? fm.removeItem(at: temp)
+            if !Self.clone(landed, temp) { try Self.finderCopy(from: landed, to: temp) }
+            if let expect {
+                let h = try Hashing.sha256(temp)
+                guard h == expect else { try? fm.removeItem(at: temp); return (false, "Second drive: the copy did not match.") }
+            } else {
+                let a = (try? fm.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value ?? -1
+                let b = (try? fm.attributesOfItem(atPath: landed.path)[.size] as? NSNumber)?.int64Value ?? -2
+                guard a == b else { try? fm.removeItem(at: temp); return (false, "Second drive: the size did not match.") }
+            }
+            _ = try finalize(temp: temp, final: dst, overwrite: false)
+            return (true, nil)
+        } catch {
+            return (false, "Second drive: \(error.localizedDescription)")
+        }
+    }
+
     /// Streams src to dst while hashing. Returns nil if cancelled.
-    private func streamCopy(from src: URL, to dst: URL, isCancelled: () -> Bool) throws -> String? {
+    private func streamCopy(from src: URL, to dst: URL, mirrorMD5: inout String?, isCancelled: () -> Bool) throws -> String? {
         let fd = open(dst.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Cannot create \(dst.path): \(String(cString: strerror(errno)))"])
@@ -685,12 +778,13 @@ final class TransferRunner {
             } catch { pipe.finish(error) }
         }
         defer { pipe.stop(); reader.wait() }   // reader is done before the handles close
-        var hasher = SHA256()
+        var hasher = SHA256(), md5 = Insecure.MD5()
         while let d = try pipe.take() {
             if isCancelled() { return nil }
-            hasher.update(data: d)
+            hasher.update(data: d); md5.update(data: d)
             try w.write(contentsOf: d)
         }
+        mirrorMD5 = md5.finalize().map { String(format: "%02x", $0) }.joined()
         // A full flush per file keeps camera originals safe, but on slow external drives F_FULLFSYNC
         // can cost seconds each time: only big files get it, small ones are fsync'd.
         if size >= 128 * 1024 * 1024 { _ = fcntl(w.fileDescriptor, F_FULLFSYNC) } else { fsync(w.fileDescriptor) }
@@ -767,7 +861,47 @@ final class TransferRunner {
             csv += [q(i.relativePath), String(i.bytes), i.state.rawValue, q(i.destinationRelativePath), i.sourceHash ?? "", i.destinationHash ?? "", q(i.message)].joined(separator: ",") + "\n"
         }
         try csv.write(to: base.appendingPathExtension("csv"), atomically: false, encoding: .utf8)
+
+        // The proof belongs with the footage, not only in this app: a client, an editor or an archive
+        // gets the checksums along with the files. Best effort — a full destination must not fail the copy.
+        let out = URL(fileURLWithPath: job.outputPath)
+        if FileManager.default.fileExists(atPath: out.path) {
+            try? csv.write(to: out.appendingPathComponent("Copy report.csv"), atomically: false, encoding: .utf8)
+            try? Self.mhl(job, items).write(to: out.appendingPathComponent("\(out.lastPathComponent).mhl"), atomically: false, encoding: .utf8)
+            if let m = job.mirrorPath, FileManager.default.fileExists(atPath: m) {
+                try? csv.write(to: URL(fileURLWithPath: m).appendingPathComponent("Copy report.csv"), atomically: false, encoding: .utf8)
+            }
+        }
         return base.appendingPathExtension("json").path
+    }
+
+    /// Media Hash List v1.1: the file other post tools read (ShotPut Pro, Silverstack, Resolve's clone tool).
+    /// v1 does not carry SHA-256, so each file's MD5 is written next to it; both are in the CSV.
+    static func mhl(_ job: TransferJob, _ items: [TransferItem]) -> String {
+        let iso = ISO8601DateFormatter()
+        func esc(_ s: String) -> String {
+            s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+             .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        }
+        var x = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <hashlist version="1.1">
+          <creatorinfo>
+            <name>Editor Workflow</name>
+            <username>\(esc(NSUserName()))</username>
+            <hostname>\(esc(ProcessInfo.processInfo.hostName))</hostname>
+            <tool>Editor Workflow</tool>
+            <startdate>\(iso.string(from: job.started ?? job.created))</startdate>
+            <finishdate>\(iso.string(from: job.finished ?? Date()))</finishdate>
+          </creatorinfo>
+
+        """
+        for i in items where i.state.isDone {
+            x += "  <hash>\n    <file>\(esc(i.destinationRelativePath ?? i.relativePath))</file>\n    <size>\(i.bytes)</size>\n"
+            if let md5 = i.md5 { x += "    <md5>\(md5)</md5>\n" }
+            x += "  </hash>\n"
+        }
+        return x + "</hashlist>\n"
     }
 }
 

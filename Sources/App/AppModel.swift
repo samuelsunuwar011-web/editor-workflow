@@ -57,6 +57,10 @@ struct AppSettings: Codable, Equatable {
     var openAtLogin: Bool?
     /// The first-run welcome (permissions) was finished.
     var onboarded: Bool?
+    /// Saved setups, one per client or job type.
+    var setups: [CopySetup]?
+    /// Hand a finished copy to Blackmagic Proxy Generator without being asked.
+    var autoProxies: Bool?
 }
 
 /// Live state of a running job for progress displays (not persisted).
@@ -805,6 +809,7 @@ final class AppModel: ObservableObject {
     /// Off-main planning: scanning a big card must not freeze the panel.
     nonisolated static func plan(_ d: TransferDraft, destination: URL?) -> [TransferPlan] {
         guard let parent = d.destinationParent, let dest = destination else { return [] }
+        let mirror = d.mirrorParent.map { URL(fileURLWithPath: $0) }
         let sources = TransferPlanner.normalizeSources(d.sources.map { URL(fileURLWithPath: $0) })
         var isDir: ObjCBool = false
         let singleFolder = sources.count == 1 && FileManager.default.fileExists(atPath: sources[0].path, isDirectory: &isDir) && isDir.boolValue
@@ -812,11 +817,13 @@ final class AppModel: ObservableObject {
             let name = "\(src.lastPathComponent) → \(dest.lastPathComponent)"
             if singleFolder {
                 return TransferPlanner.plan(name: name, source: src, destinationRoot: URL(fileURLWithPath: parent), mode: d.mode, filter: d.filter,
-                                            policy: d.policy, verification: d.verification, outputName: dest.lastPathComponent, scope: d.scope ?? .all)
+                                            policy: d.policy, verification: d.verification, outputName: dest.lastPathComponent,
+                                            scope: d.scope ?? .all, mirrorRoot: mirror)
             }
             // Planned against the proposed folder; it is created only when the copy starts.
             return TransferPlanner.plan(name: name, source: src, destinationRoot: dest, mode: d.mode, filter: d.filter,
-                                        policy: d.policy, verification: d.verification, allowMissingDestination: true, scope: d.scope ?? .all)
+                                        policy: d.policy, verification: d.verification, allowMissingDestination: true,
+                                        scope: d.scope ?? .all, mirrorRoot: mirror)
         }
     }
 
@@ -854,6 +861,10 @@ final class AppModel: ObservableObject {
     }
 
     private func notify(_ j: TransferJob) {
+        // Only a copy where every file was checked is worth sending on for proxies.
+        if settings.autoProxies == true, j.status == .verified, Proxies.installed {
+            Proxies.open(URL(fileURLWithPath: j.outputPath))
+        }
         guard settings.notifyOnFinish, j.status != .running else { return }
         postNotification(id: j.id.uuidString, title: "Transfer \(j.status.label)", body: "\(j.name): \(j.copiedBytes.bytesText) of \(j.totalBytes.bytesText)",
                          category: j.status == .verified ? "transferDone" : nil, info: ["destination": j.outputPath])

@@ -88,10 +88,33 @@ enum CompanionTab: String, Codable, CaseIterable { case transfer, favorites, cre
 enum TransferStage: String, Codable { case source, destination, review }
 
 /// Everything the menu bar must keep when the panel closes, the app restarts, or the user switches tabs.
+/// A client's usual setup: where footage goes, the backup drive, and how it is checked and named.
+struct CopySetup: Codable, Equatable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var destinationParent: String?
+    var mirrorParent: String?
+    var verification: VerificationPolicy = .sha256
+    var policy: ConflictPolicy = .skipIdenticalElseKeepBoth
+    /// Folder name for the copy. {date} and {name} are replaced; empty keeps the source folder's name.
+    var namePattern: String = ""
+
+    func folderName(from source: String) -> String {
+        guard !namePattern.isEmpty else { return source }
+        let d = DateFormatter(); d.dateFormat = "yyyy-MM-dd"
+        return namePattern
+            .replacingOccurrences(of: "{date}", with: d.string(from: Date()))
+            .replacingOccurrences(of: "{name}", with: source)
+            .replacingOccurrences(of: "/", with: "-")
+    }
+}
+
 struct TransferDraft: Codable, Equatable {
     var stage: TransferStage = .source
     var sources: [String] = []
     var destinationParent: String?
+    /// Second drive: the same copy is written there in the same pass, from the first copy.
+    var mirrorParent: String?
     var outputName: String = ""
     var mode: TransferMode = .cameraCardBackup
     var filter = SelectiveFilter()

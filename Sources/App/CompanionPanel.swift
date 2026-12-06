@@ -312,9 +312,26 @@ struct TransferPage: View {
                         .help("Copy everything, continue where a copy stopped (skip files already copied), or sync only the files missing at the destination.")
                         Picker("Checking", selection: $model.companion.draft.verification) { ForEach(VerificationPolicy.allCases, id: \.self) { Text($0.label) } }
                             .help("Checksum reads both sides and proves the copy; fast mode uses the same copy engine as Finder and only checks the size.")
+                        Divider()
+                        Menu("Setups") {
+                            ForEach(model.settings.setups ?? []) { setup in
+                                Button(setup.name) { apply(setup) }
+                            }
+                            Divider()
+                            Button("Save These Settings as…") { saveSetup() }
+                            if !(model.settings.setups ?? []).isEmpty {
+                                Menu("Remove") {
+                                    ForEach(model.settings.setups ?? []) { setup in
+                                        Button(setup.name) { model.settings.setups?.removeAll { $0.id == setup.id }; model.saveSettings() }
+                                    }
+                                }
+                            }
+                        }
+                        .help("The drives, checking and folder name you use for a client, in one pick.")
                     } label: { Text("Options") }
                         .menuStyle(.borderlessButton).fixedSize()
                 }
+                secondDriveRow
                 if whatBinding.wrappedValue == 2 { typeChips }
                 issues
                 copyButton
@@ -408,7 +425,7 @@ struct TransferPage: View {
     /// Re-plan whenever anything that changes the copy changes.
     var planKey: String {
         let d = draft
-        return [d.sources.joined(separator: "|"), d.destinationParent ?? "", d.outputName, d.mode.rawValue, d.policy.rawValue, d.scope?.rawValue ?? "all", d.verification.rawValue,
+        return [d.sources.joined(separator: "|"), d.destinationParent ?? "", d.mirrorParent ?? "", d.outputName, d.mode.rawValue, d.policy.rawValue, d.scope?.rawValue ?? "all", d.verification.rawValue,
                 d.filter.categories.map(\.rawValue).sorted().joined(), d.filter.extraExtensions.joined(), d.filter.excludedExtensions.joined()].joined(separator: "#")
     }
 
@@ -524,6 +541,61 @@ struct TransferPage: View {
             Text(copyLabel(ok)).font(.headline).frame(maxWidth: .infinity).frame(height: 30)
         }
         .buttonStyle(.borderedProminent).controlSize(.large).disabled(!ok).keyboardShortcut(.defaultAction)
+    }
+
+    /// A backup drive written in the same pass. The card is read once: the backup is made from the
+    /// first copy, so the card can come out as soon as the first copy is checked.
+    var secondDriveRow: some View {
+        HStack(spacing: 8) {
+            Text("Also copy to").foregroundStyle(.secondary)
+            if let m = draft.mirrorParent {
+                Label(URL(fileURLWithPath: m).lastPathComponent, systemImage: "externaldrive.badge.checkmark")
+                    .lineLimit(1).foregroundStyle(Theme.verified).help(m)
+                Button("Change…") { chooseMirror() }.controlSize(.small)
+                Button("Remove") { model.companion.draft.mirrorParent = nil }.controlSize(.small)
+            } else {
+                Button("Choose a backup drive…") { chooseMirror() }.controlSize(.small)
+                Text("Optional. Both copies are checked, and the card is still read only once.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+    }
+
+    func chooseMirror() {
+        model.keepPanelOpen = true
+        defer { model.keepPanelOpen = false }
+        if let u = AppModel.chooseFolder(prompt: "Back Up Here", start: draft.mirrorParent) {
+            model.companion.draft.mirrorParent = u.path
+        }
+    }
+
+    func apply(_ setup: CopySetup) {
+        model.companion.draft.destinationParent = setup.destinationParent ?? draft.destinationParent
+        model.companion.draft.mirrorParent = setup.mirrorParent
+        model.companion.draft.verification = setup.verification
+        model.companion.draft.policy = setup.policy
+        if let first = draft.sources.first {
+            model.companion.draft.outputName = setup.folderName(from: URL(fileURLWithPath: first).lastPathComponent)
+        }
+    }
+
+    func saveSetup() {
+        let a = NSAlert()
+        a.messageText = "Save these settings"
+        a.informativeText = "The drives, the checking choice and the folder name, under a name you can pick again."
+        let name = NSTextField(string: draft.outputName.isEmpty ? "My setup" : draft.outputName)
+        name.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        a.accessoryView = name
+        a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = name
+        model.keepPanelOpen = true
+        defer { model.keepPanelOpen = false }
+        guard a.runModal() == .alertFirstButtonReturn, !name.stringValue.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let setup = CopySetup(name: name.stringValue, destinationParent: draft.destinationParent, mirrorParent: draft.mirrorParent,
+                              verification: draft.verification, policy: draft.policy, namePattern: "")
+        model.settings.setups = (model.settings.setups ?? []).filter { $0.name != setup.name } + [setup]
+        model.saveSettings()
     }
 
     /// The button says what it will do, or what is still missing.

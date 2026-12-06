@@ -73,8 +73,32 @@ struct SettingsView: View {
                 Picker("Default conflict rule", selection: $model.settings.conflictPolicy) {
                     ForEach(ConflictPolicy.allCases.filter { $0 != .replace }, id: \.self) { Text($0.label) }
                 }
-                LabeledContent("Verification", value: "SHA-256, every file, always")
+                LabeledContent("Checking", value: "Chosen per copy under Options. A camera card is always checksummed.")
                 Toggle("Notify when a transfer finishes", isOn: $model.settings.notifyOnFinish)
+                if Proxies.installed {
+                    Toggle("Send a checked copy to Blackmagic Proxy Generator", isOn: Binding(
+                        get: { model.settings.autoProxies ?? false },
+                        set: { model.settings.autoProxies = $0 }))
+                        .help("Hands the folder over as soon as every file is checked. You can also do it by hand from the finished copy.")
+                }
+            }
+            Section("Setups") {
+                let setups = model.settings.setups ?? []
+                if setups.isEmpty {
+                    Text("None yet. On the Copy page, choose your drives and checking, then Options › Setups › Save These Settings as…")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(setups) { s in
+                    HStack {
+                        Text(s.name)
+                        Text([s.destinationParent.map { URL(fileURLWithPath: $0).lastPathComponent },
+                              s.mirrorParent.map { "+ " + URL(fileURLWithPath: $0).lastPathComponent }]
+                                .compactMap { $0 }.joined(separator: " "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button("Remove") { model.settings.setups?.removeAll { $0.id == s.id } }
+                    }
+                }
             }
             Section("Storage access") {
                 ForEach(model.locations) { l in
@@ -103,6 +127,14 @@ struct SettingsView: View {
             Section("Template photos") {
                 SecureField("Unsplash access key (optional)", text: Binding(get: { model.settings.unsplashKey ?? "" }, set: { model.settings.unsplashKey = $0.isEmpty ? nil : $0 }))
                     .help("With a free key from unsplash.com/developers, photos come from Unsplash. Without it, from Openverse (openly licensed).")
+            }
+            Section("This app") {
+                LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
+                LabeledContent("Signing", value: AppSigning.describe)
+                if !AppSigning.isStable {
+                    Text("Each build is signed differently, so macOS treats an update as a new app and forgets permissions such as keyboard cleaning. Run scripts/make-signing-identity.sh once to stop that.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Your data") {
                 LabeledContent("App data", value: model.paths.root.path)

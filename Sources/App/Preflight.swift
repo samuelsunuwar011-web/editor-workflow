@@ -143,6 +143,14 @@ struct CompletionCard: View {
     let ids: [UUID]
     @Local private var showExceptions = false
 
+    /// The second drive these copies were mirrored to, and whether every file got there.
+    var mirror: (name: String, ok: Bool)? {
+        let jobs = ids.compactMap { id in model.jobs.first { $0.id == id } }.filter { $0.mirrorPath != nil }
+        guard let first = jobs.first, let path = first.mirrorPath else { return nil }
+        let ok = jobs.allSatisfy { ($0.mirroredFiles ?? 0) >= $0.totalFiles }
+        return (URL(fileURLWithPath: path).lastPathComponent, ok)
+    }
+
     /// The external source drive of these copies, while it is still connected.
     var ejectableSource: VolumeIdentity? {
         let vols = ids.compactMap { id in model.jobs.first { $0.id == id }?.sourceVolume }
@@ -172,6 +180,11 @@ struct CompletionCard: View {
                         .font(.callout.weight(.semibold)).foregroundStyle(r.isVerified ? Theme.verified : Theme.attention)
                     Text("\(r.copiedBytes.bytesText) in \(LocalMetrics.duration(r.duration))\(r.skipped > 0 ? ", \(r.skipped) already there" : "")")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let m = mirror {
+                        Label(m.ok ? "Backed up to \(m.name)" : "Backup incomplete: \(m.name)",
+                              systemImage: m.ok ? "externaldrive.badge.checkmark" : "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(m.ok ? Theme.verified : Theme.attention)
+                    }
                 }
                 Spacer()
             }
@@ -186,6 +199,10 @@ struct CompletionCard: View {
                 }
                 if !r.exceptions.isEmpty {
                     Button { showExceptions.toggle() } label: { Label(showExceptions ? "Hide Problems" : "Show Problems", systemImage: "list.bullet") }
+                }
+                if Proxies.installed {
+                    Button { Proxies.open(dest) } label: { Label("Make Proxies", systemImage: "square.stack.3d.down.right") }
+                        .help("Hands this folder to Blackmagic Proxy Generator.")
                 }
                 Spacer()
                 // Only after every file is verified: the card is then safe to take out.
