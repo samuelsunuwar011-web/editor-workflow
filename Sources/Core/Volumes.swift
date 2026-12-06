@@ -33,7 +33,7 @@ enum Volumes {
     static func mounted() -> [VolumeIdentity] {
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         // Mounted .dmg installers are never footage or a copy target: leave them out.
-        return urls.compactMap(identity(of:)).filter { !isDiskImage($0.mountPath) }
+        return urls.compactMap(identity(of:)).filter { !($0.isLocal && isDiskImage($0.mountPath)) }
     }
 
     /// True for a mounted disk image (.dmg, .sparsebundle), per Disk Arbitration's device description.

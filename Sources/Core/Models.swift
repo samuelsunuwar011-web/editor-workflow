@@ -41,8 +41,14 @@ struct VolumeIdentity: Codable, Hashable {
     /// Same physical volume. Without a UUID we cannot prove identity, so the answer is no:
     /// a same-name card must never be treated as the original.
     func sameDevice(as other: VolumeIdentity) -> Bool {
-        guard let a = uuid, let b = other.uuid else { return false }
-        return a == b
+        // A UUID is the strict test: a different card with the same name is refused.
+        if let a = uuid, let b = other.uuid { return a == b }
+        // A share from another Mac (SMB/AFP) carries no UUID at all. Refusing those outright made every
+        // Mac-to-Mac copy fail as "not connected", so there they are identified by where they are mounted.
+        if uuid == nil && other.uuid == nil {
+            return mountPath == other.mountPath && name == other.name && fileSystem == other.fileSystem
+        }
+        return false
     }
 
     var shortID: String { uuid.map { String($0.prefix(8)) } ?? "no-uuid" }
@@ -129,7 +135,7 @@ enum ItemState: String, Codable {
 
 enum VerificationPolicy: String, Codable, CaseIterable {
     case sha256, sizeOnly
-    var label: String { self == .sha256 ? "SHA-256 every file (source and destination)" : "Size only (faster; reported as not verified)" }
+    var label: String { self == .sha256 ? "Checksum every file (safest)" : "Fast, like Finder (size only, no checksum)" }
 }
 
 enum JobStatus: String, Codable {

@@ -298,9 +298,8 @@ struct TransferPage: View {
                             ForEach(CopyScope.allCases, id: \.self) { Text($0.label) }
                         }
                         .help("Copy everything, continue where a copy stopped (skip files already copied), or sync only the files missing at the destination.")
-                        if draft.mode == .selectiveCopy {
-                            Picker("Checking", selection: $model.companion.draft.verification) { ForEach(VerificationPolicy.allCases, id: \.self) { Text($0.label) } }
-                        }
+                        Picker("Checking", selection: $model.companion.draft.verification) { ForEach(VerificationPolicy.allCases, id: \.self) { Text($0.label) } }
+                            .help("Checksum reads both sides and proves the copy; fast mode uses the same copy engine as Finder and only checks the size.")
                     } label: { Text("Options") }
                         .menuStyle(.borderlessButton).fixedSize()
                 }

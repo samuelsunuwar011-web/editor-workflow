@@ -112,7 +112,9 @@ enum TransferPlanner {
         job.scope = scope == .all ? nil : scope
         var issues: [PreflightIssue] = []
         // Camera originals are always checksum-verified; the faster policy is only for selective copies.
-        job.verification = mode == .cameraCardBackup ? .sha256 : verification
+        // A real camera card is always checksummed: it gets wiped, so there is no second chance at the original.
+        // Copying an ordinary folder honours the choice, which is what makes the fast mode usable.
+        job.verification = (mode == .cameraCardBackup && CameraCard.detect(src) != nil) ? .sha256 : verification
         if job.verification == .sizeOnly {
             issues.append(.init(level: .warn, message: "Size-only verification: files will be reported as copied, not verified."))
         }
@@ -194,7 +196,12 @@ enum TransferPlanner {
             issues.append(.init(level: .block, message: "No write permission for \(destRoot.path)."))
         }
         let free = freeSpace?(destRoot) ?? dstVol?.available
-        if let free {
+        // 0 means the volume did not say (usual on a share from another Mac), not that it is full.
+        if free == 0 || free == nil {
+            if job.totalBytes > 0 {
+                issues.append(.init(level: .warn, message: "The destination does not report its free space. The copy stops with an error if it runs out."))
+            }
+        } else if let free {
             let needed = Int64(Double(job.totalBytes) * 1.05) + 50_000_000
             if needed > free {
                 issues.append(.init(level: .block, message: "Not enough space: needs \(needed.bytesText) including 5% headroom, \(free.bytesText) free on destination."))
@@ -241,7 +248,7 @@ enum TransferPlanner {
         var job = TransferJob(name: name, mode: mode, conflictPolicy: policy, sourcePath: dir.path, sourceVolume: Volumes.identity(of: dir),
                               destinationRoot: destinationRoot.path, outputPath: destinationRoot.path, destinationVolume: Volumes.identity(of: probe))
         job.scope = scope == .all ? nil : scope
-        job.verification = mode == .cameraCardBackup ? .sha256 : verification
+        job.verification = (mode == .cameraCardBackup && CameraCard.detect(dir) != nil) ? .sha256 : verification
         let bytes = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         let item = TransferItem(relativePath: file.lastPathComponent, bytes: bytes)
         job.totalFiles = 1; job.scannedFiles = 1; job.totalBytes = bytes
@@ -252,7 +259,7 @@ enum TransferPlanner {
             if d.isReadOnly { issues.append(.init(level: .block, message: "Destination volume \(d.name) is read-only.")) }
             if let max = d.maxFileSize, bytes > max { issues.append(.init(level: .block, message: "\(file.lastPathComponent) exceeds the 4 GB limit of \(d.name).")) }
         }
-        if let free = freeSpace?(probe) ?? job.destinationVolume?.available, Int64(Double(bytes) * 1.05) + 50_000_000 > free {
+        if let free = freeSpace?(probe) ?? job.destinationVolume?.available, free > 0, Int64(Double(bytes) * 1.05) + 50_000_000 > free {
             issues.append(.init(level: .block, message: "Not enough space on the destination."))
         }
         var cat: [MediaCategory: CategoryTotal] = [:]
@@ -348,9 +355,12 @@ final class TransferRunner {
     /// Runs (or resumes) a job. Completed items are not copied again.
     /// Removes the app's record of a finished job (history, manifest). Copied media is not touched.
     /// "Check again": re-reads every copied file and compares it with the checksum taken from the source at copy time.
-    func recheck(_ job: TransferJob, progress: (Int, Int) -> Void = { _, _ in }) -> (ok: Int, changed: [String], missing: [String]) {
+    func recheck(_ job: TransferJob, progress: (Int, Int) -> Void = { _, _ in }) -> (ok: Int, changed: [String], missing: [String], skipped: Int) {
         let out = URL(fileURLWithPath: job.outputPath)
-        let done = items(job.id).filter { $0.state.isDone && $0.sourceHash != nil }
+        let all = items(job.id).filter { $0.state.isDone }
+        // Files copied in fast mode carry no checksum, so there is nothing to compare them against.
+        let done = all.filter { $0.sourceHash != nil }
+        let skipped = all.count - done.count
         var ok = 0, changed: [String] = [], missing: [String] = []
         for (i, it) in done.enumerated() {
             let u = out.appendingPathComponent(it.destinationRelativePath ?? it.relativePath)
@@ -359,7 +369,7 @@ final class TransferRunner {
             else { changed.append(it.relativePath) }
             progress(i + 1, done.count)
         }
-        return (ok, changed, missing)
+        return (ok, changed, missing, skipped)
     }
 
     func deleteRecord(_ job: TransferJob) throws {
@@ -542,6 +552,72 @@ final class TransferRunner {
             }
             let before = stamp()
             activity(item.relativePath, "Copying")
+
+            // Inside one APFS volume the file is cloned: the copy shares the original's blocks, so it is
+            // identical with certainty, takes no time and no extra space. This is what Finder does when it
+            // duplicates a file, and it is why a copy within one Mac is now instant.
+            if Self.clone(src, temp) {
+                afterWrite?(temp)
+                if stamp() != before {
+                    try? fm.removeItem(at: temp)
+                    item.state = .failed
+                    item.message = "Source changed during copy; retry when it is stable."
+                    return item
+                }
+                activity(item.relativePath, "Verifying")
+                if sizeOnly {
+                    let size = (try? fm.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value ?? -1
+                    guard size == item.bytes else {
+                        try? fm.removeItem(at: temp); item.state = .failed
+                        item.message = "Size mismatch: expected \(item.bytes) bytes, wrote \(size). Source untouched."
+                        return item
+                    }
+                } else {
+                    // Still read both sides: a clone shares the original's blocks, but nothing may claim
+                    // "verified" without having compared what is actually on disk.
+                    let sh = try Hashing.sha256(src), dh = try Hashing.sha256(temp)
+                    guard sh == dh else {
+                        try? fm.removeItem(at: temp)
+                        item.state = .failed
+                        item.message = "Checksum mismatch: source \(sh.prefix(12))… destination \(dh.prefix(12))…. Not verified; source untouched."
+                        return item
+                    }
+                    item.sourceHash = sh; item.destinationHash = dh
+                }
+                if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
+                dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
+                item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
+                item.state = sizeOnly ? .copiedUnverified : .verified
+                item.message = sizeOnly ? "Cloned on the same volume; no checksum was taken."
+                                        : "Cloned on the same volume: no data was written, and both sides were checksummed."
+                return item
+            }
+
+            // Fast copy: macOS's own copy engine, the one Finder uses. One pass, no checksum.
+            if sizeOnly {
+                try Self.finderCopy(from: src, to: temp)
+                afterWrite?(temp)
+                if stamp() != before {
+                    try? fm.removeItem(at: temp)
+                    item.state = .failed
+                    item.message = "Source changed during copy; retry when it is stable."
+                    return item
+                }
+                activity(item.relativePath, "Verifying")
+                let size = (try? FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value ?? -1
+                guard size == item.bytes else {
+                    try? fm.removeItem(at: temp); item.state = .failed
+                    item.message = "Size mismatch: expected \(item.bytes) bytes, wrote \(size). Source untouched."
+                    return item
+                }
+                if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
+                dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
+                item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
+                item.state = .copiedUnverified
+                item.message = "Copied at full speed and the size matches; no checksum was taken."
+                return item
+            }
+
             let srcHash = try streamCopy(from: src, to: temp, isCancelled: isCancelled)
             guard let srcHash else { try? fm.removeItem(at: temp); item.state = .pending; return item }
             afterWrite?(temp)
@@ -553,21 +629,6 @@ final class TransferRunner {
                 return item
             }
             activity(item.relativePath, "Verifying")
-            if sizeOnly {
-                let size = (try? FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value ?? -1
-                guard size == item.bytes else {
-                    try? fm.removeItem(at: temp); item.state = .failed
-                    item.message = "Size mismatch: expected \(item.bytes) bytes, wrote \(size). Source untouched."
-                    return item
-                }
-                item.sourceHash = srcHash
-                if let e = preserveMetadata(from: src, to: temp, rel: item.relativePath) { metaError(e) }
-                dst = try finalize(temp: temp, final: dst, overwrite: policy == .replace)
-                item.destinationRelativePath = String(dst.path.dropFirst(outRoot.path.count + 1))
-                item.state = .copiedUnverified
-                item.message = "Size matched; destination not checksum-verified (size-only policy)."
-                return item
-            }
             let dstHash = try Hashing.sha256(temp)
             item.sourceHash = srcHash; item.destinationHash = dstHash
             guard srcHash == dstHash else {
@@ -587,6 +648,22 @@ final class TransferRunner {
                 ? "No space left on destination." : error.localizedDescription
         }
         return item
+    }
+
+    /// APFS clone inside one volume: instant, and the content is the original's own blocks.
+    /// Fails (and the caller copies for real) across volumes, on a share, or on any other filesystem.
+    static func clone(_ src: URL, _ dst: URL) -> Bool {
+        clonefile(src.path, dst.path, 0) == 0
+    }
+
+    /// macOS's own copy engine, the one Finder uses: one pass with large buffers, carrying permissions,
+    /// timestamps and extended attributes. No checksum is taken, so the caller reports the copy unverified.
+    static func finderCopy(from src: URL, to dst: URL) throws {
+        let flags = copyfile_flags_t(COPYFILE_DATA | COPYFILE_STAT | COPYFILE_XATTR | COPYFILE_EXCL)
+        guard copyfile(src.path, dst.path, nil, flags) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot copy \(src.lastPathComponent): \(String(cString: strerror(errno)))"])
+        }
     }
 
     /// Streams src to dst while hashing. Returns nil if cancelled.
@@ -627,6 +704,12 @@ final class TransferRunner {
             let rc = overwrite ? rename(temp.path, target.path) : renamex_np(temp.path, target.path, UInt32(RENAME_EXCL))
             if rc == 0 { return target }
             if errno == EEXIST && !overwrite { target = Self.uniqueName(for: target); continue }
+            // A share from another Mac has no exclusive rename: look first, then rename. Slightly weaker,
+            // and the only way to finish a copy there at all.
+            if !overwrite, [ENOTSUP, ENOSYS, EINVAL].contains(errno) {
+                if FileManager.default.fileExists(atPath: target.path) { target = Self.uniqueName(for: target); continue }
+                if rename(temp.path, target.path) == 0 { return target }
+            }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Cannot finalize \(target.lastPathComponent): \(String(cString: strerror(errno)))"])
         }
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(EEXIST), userInfo: [NSLocalizedDescriptionKey: "No free name for \(final.lastPathComponent)"])

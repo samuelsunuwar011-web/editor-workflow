@@ -618,19 +618,24 @@ final class AppModel: ObservableObject {
         jobs.forEach { rechecking.insert($0.id) }
         let runner = self.runner
         Task.detached {
-            var ok = 0, bad: [String] = []
-            for j in jobs { let r = runner.recheck(j); ok += r.ok; bad += r.changed.map { "Changed: \($0)" } + r.missing.map { "Missing: \($0)" } }
-            let okCount = ok, problems = bad
+            var ok = 0, skipped = 0, bad: [String] = []
+            for j in jobs {
+                let r = runner.recheck(j)
+                ok += r.ok; skipped += r.skipped
+                bad += r.changed.map { "Changed: \($0)" } + r.missing.map { "Missing: \($0)" }
+            }
+            let okCount = ok, noChecksum = skipped, problems = bad
             await MainActor.run {
                 jobs.forEach { self.rechecking.remove($0.id) }
                 let a = NSAlert()
+                let note = noChecksum > 0 ? "\n\n\(noChecksum) file(s) were copied in fast mode and carry no checksum, so they could not be compared." : ""
                 if problems.isEmpty {
-                    a.messageText = "All \(okCount) files match"
-                    a.informativeText = "Every copy is still identical to the original."
+                    a.messageText = okCount > 0 ? "All \(okCount) files match" : "Nothing to compare"
+                    a.informativeText = (okCount > 0 ? "Every copy is still identical to the original." : "These copies carry no checksums.") + note
                 } else {
                     a.alertStyle = .warning
                     a.messageText = "\(problems.count) files don't match"
-                    a.informativeText = problems.prefix(8).joined(separator: "\n") + (problems.count > 8 ? "\n…" : "") + "\n\nCopy them again from the original while you still have it."
+                    a.informativeText = problems.prefix(8).joined(separator: "\n") + (problems.count > 8 ? "\n…" : "") + "\n\nCopy them again from the original while you still have it." + note
                 }
                 a.runModal()
             }

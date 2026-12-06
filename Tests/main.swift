@@ -74,7 +74,7 @@ test("Check again finds a changed and a missing copy") {
     try runner.saveNew(plan)
     let job = runner.run(plan.job)
     let first = runner.recheck(job)
-    check(first.ok == 7 && first.changed.isEmpty && first.missing.isEmpty, "fresh copy rechecks clean: \(first)")
+    check(first.ok == 7 && first.changed.isEmpty && first.missing.isEmpty && first.skipped == 0, "fresh copy rechecks clean: \(first)")
     let items = runner.items(job.id)
     try Data("tampered".utf8).write(to: URL(fileURLWithPath: job.outputPath).appendingPathComponent(items[0].relativePath))
     try fm.removeItem(at: URL(fileURLWithPath: job.outputPath).appendingPathComponent(items[1].relativePath))
@@ -498,14 +498,68 @@ test("Continue remaining files on a new destination") {
     check(runner.run(cont.job).status == .verified, "continuation verified")
 }
 
+test("A share from another Mac is recognised even though it has no volume UUID") {
+    func vol(_ uuid: String?, _ name: String, _ path: String, local: Bool = true) -> VolumeIdentity {
+        VolumeIdentity(uuid: uuid, name: name, mountPath: path, capacity: 0, available: 0, fileSystem: "smbfs",
+                       isInternal: false, isRemovable: false, isReadOnly: false, isLocal: local, caseSensitive: false)
+    }
+    let share = vol(nil, "Studio Mac", "/Volumes/Studio Mac", local: false)
+    check(share.sameDevice(as: share), "the same share matches itself (this is what made Mac-to-Mac copies fail)")
+    check(!share.sameDevice(as: vol(nil, "Studio Mac", "/Volumes/Studio Mac-1", local: false)), "a share mounted elsewhere is not assumed to be the same")
+    check(!share.sameDevice(as: vol(nil, "Other Mac", "/Volumes/Studio Mac", local: false)), "a different share at the same point does not match")
+    check(!share.sameDevice(as: vol("U1", "Studio Mac", "/Volumes/Studio Mac")), "a drive with a UUID never matches one without")
+    check(vol("U1", "Card", "/Volumes/A").sameDevice(as: vol("U1", "Card", "/Volumes/B")), "a drive with a UUID still matches wherever it is mounted")
+    check(!vol("U1", "Card", "/Volumes/A").sameDevice(as: vol("U2", "Card", "/Volumes/A")), "a different card with the same name is still refused")
+}
+
+test("A destination that does not report free space is a warning, not a block") {
+    let (_, _, root) = try freshEnv("nospace")
+    let card = makeCard(root)
+    let dest = root.appendingPathComponent("Share"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    // Shares from another Mac commonly report 0 bytes free; that used to read as "full" and blocked the copy.
+    let plan = TransferPlanner.plan(name: "t", source: card, destinationRoot: dest, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, freeSpace: { _ in 0 })
+    check(plan.canStart, "copy is allowed: \(plan.issues.map(\.message))")
+    check(plan.issues.contains { $0.level == .warn && $0.message.contains("free space") }, "the unknown free space is still reported")
+    let full = TransferPlanner.plan(name: "t", source: card, destinationRoot: dest, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, freeSpace: { _ in 1000 })
+    check(!full.canStart, "a destination that really is too small still blocks")
+}
+
+test("Fast copy writes the same bytes and is reported as unverified") {
+    let (db, paths, root) = try freshEnv("fastcopy")
+    // An ordinary folder, not a camera card: a card ignores this choice on purpose.
+    let card = root.appendingPathComponent("Footage")
+    for n in ["a.mov", "b.mov", "sub/c.mov"] { write(card.appendingPathComponent(n), "clip \(n)") }
+    let dest = root.appendingPathComponent("SSD"); try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let plan = TransferPlanner.plan(name: "t", source: card, destinationRoot: dest, mode: .cameraCardBackup,
+                                    filter: nil, policy: .keepBoth, verification: .sizeOnly)
+    let runner = TransferRunner(db: db, paths: paths)
+    try runner.saveNew(plan)
+    let job = runner.run(plan.job)
+    check(job.status == .copiedUnverified, "fast copy reports itself unverified, got \(job.status)")
+    for i in runner.items(job.id) {
+        let a = URL(fileURLWithPath: job.outputPath).appendingPathComponent(i.destinationRelativePath ?? i.relativePath)
+        let copied = try Hashing.sha256(a), original = try Hashing.sha256(card.appendingPathComponent(i.relativePath))
+        check(copied == original, "fast copy is byte-identical: \(i.relativePath)")
+    }
+    let r = runner.recheck(job)
+    check(r.ok == 0 && r.skipped == runner.items(job.id).filter { $0.state.isDone }.count, "check again skips files with no checksum: \(r)")
+    // The same copy off a real camera card is checksummed whatever the choice says.
+    let cardPlan = TransferPlanner.plan(name: "c", source: makeCard(root), destinationRoot: dest, mode: .cameraCardBackup,
+                                        filter: nil, policy: .keepBoth, verification: .sizeOnly)
+    check(cardPlan.job.verification == .sha256, "a camera card is always checksummed, got \(String(describing: cardPlan.job.verification))")
+}
+
 test("Retry reuses the earlier Resolve project and skips finished imports") {
     var v = TemplateVersion(number: 1, masterPath: "/m.drp", masterHash: "h", originalFilename: "m.drp")
     v.bins = []
     var s = ProjectSession(name: "P", templateID: UUID(), templateVersion: 1, templateName: "T", projectFolder: "/p")
     s.mappings = [BinMapping(sourcePath: "/a", targetBin: "A"), BinMapping(sourcePath: "/b", targetBin: "B")]
     s.resolveProjectName = "P"
-    let instance = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".drp")
-    try? Data([0x50, 0x4B]).write(to: instance)
+    try fm.createDirectory(at: base, withIntermediateDirectories: true)
+    let instance = base.appendingPathComponent("instance-\(UUID().uuidString).drp")
+    try Data([0x50, 0x4B]).write(to: instance)
     defer { try? fm.removeItem(at: instance) }
     s.instanceDrpPath = instance.path
     s.receipts = [ResolveReceipt(step: "Import project", capability: "canImportProject", status: "ok", detail: "P"),
