@@ -39,6 +39,12 @@ enum Snapshots {
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: size ?? NSSize(width: 720, height: 600))
         let w = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        // Without an explicit dark appearance and an opaque backing colour the main window's pages came out
+        // as white text on a white page: the text was drawn for dark mode, the background was not.
+        w.appearance = NSAppearance(named: .darkAqua)
+        host.appearance = NSAppearance(named: .darkAqua)
+        w.isOpaque = true
+        w.backgroundColor = NSColor.windowBackgroundColor
         w.contentView = host
         w.setFrameOrigin(NSPoint(x: -30000, y: -30000))   // off-screen: never shown to the user
         w.orderFrontRegardless()
@@ -51,6 +57,13 @@ enum Snapshots {
                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
             rep.size = host.bounds.size
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = ctx
+                NSColor.windowBackgroundColor.setFill()
+                host.bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
             host.cacheDisplay(in: host.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
         }

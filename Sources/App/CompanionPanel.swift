@@ -5,11 +5,15 @@ import UniformTypeIdentifiers
 
 /// Visual tokens for the companion: native surfaces, one tally-light amber for "active", status colors only for status.
 enum Theme {
-    static let accent = Color(red: 0.91, green: 0.64, blue: 0.23)        // tally amber #E8A23B
-    static let verified = Color(red: 0.25, green: 0.70, blue: 0.50)      // #3FB37F
-    static let attention = Color.orange
-    static let failed = Color.red
-    static let favorite = Color(red: 0.90, green: 0.33, blue: 0.44)  // heart rose #E5546F
+    // Black panel, light type. Colour is kept for meaning only: a copy that passed, one that needs
+    // attention, one that failed. "Chosen" is carried by brightness, not by a hue.
+    static let accent = Color(white: 0.96)
+    static let verified = Color(red: 0.42, green: 0.78, blue: 0.58)
+    static let attention = Color(red: 0.95, green: 0.72, blue: 0.35)
+    static let failed = Color(red: 0.93, green: 0.45, blue: 0.45)
+    static let favorite = Color(red: 0.90, green: 0.45, blue: 0.52)
+    /// The panel's own background: black, like the menu bar it hangs from.
+    static let panel = Color(white: 0.04)
     static func number(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .rounded) }
 
     // Surfaces: three steps, not ten shades of grey. Primary (not secondary) keeps them neutral in both themes.
@@ -72,9 +76,9 @@ struct CompanionPanel: View {
         }
         // Height follows the content: no empty band under short pages. One width for every tab, so switching tabs doesn't jump;
         // copying needs room for From and To side by side.
-        .frame(width: panel.expanded ? 960 : 800)
+        .frame(width: panel.expanded ? 1140 : 920)
         .fixedSize(horizontal: false, vertical: true)
-        .background(.background)
+        .background(Theme.panel)
         .tint(Theme.accent)
     }
 
@@ -281,7 +285,7 @@ struct TransferPage: View {
     // MARK: Route: From and To on one page
 
     var route: some View {
-        let lists: CGFloat = wide ? 300 : (panel.expanded ? 260 : 190)
+        let lists: CGFloat = wide ? 360 : (panel.expanded ? 320 : 250)
         return VStack(alignment: .leading, spacing: 12) {
             // The route reads left to right: what to copy, then where it goes.
             HStack(alignment: .center, spacing: 8) {

@@ -2,15 +2,17 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// While Claude or another AI is working: a black pill around the notch with its mark on the left and a running
-/// timer on the right (orange). When it finishes it turns green, "Finished in 12m", for a few seconds, then hides.
-/// Screens without a notch get the same pill centred under the menu bar. It never takes clicks.
+/// A black panel that hangs from the notch, in the shape of the notch itself.
+/// It opens when a drive is plugged in (its name and free space), while an AI is working (a running
+/// timer) and for a few seconds after one finishes. Screens without a notch get the same panel under
+/// the menu bar. It never takes clicks: the menu bar panel is where things are done.
 @MainActor
 final class NotchIndicator {
     static let shared = NotchIndicator()
     private var window: NSPanel?
     private var bag: Set<AnyCancellable> = []
     private let state = NotchState()
+    private var hideWork: DispatchWorkItem?
 
     func start() {
         let ai = AIUsageModel.shared
@@ -18,25 +20,45 @@ final class NotchIndicator {
             .receive(on: RunLoop.main)
             .sink { [weak self] working, finishedAt in self?.update(working: working, finishedAt: finishedAt) }
             .store(in: &bag)
+        // A drive going in is the app's whole reason to exist: say so where the eye already is.
+        AppModel.shared.$lastMountedVolume
+            .compactMap { $0 }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] v in self?.driveArrived(v) }
+            .store(in: &bag)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.place() }
             .store(in: &bag)
     }
 
+    private func driveArrived(_ v: VolumeIdentity) {
+        state.mode = .drive(name: v.name, free: v.available, card: AppModel.shared.cardBrands[v.mountPath])
+        show()
+        hide(after: 8)
+    }
+
     private func update(working: [WorkingRun], finishedAt: Date?) {
         if let run = working.min(by: { $0.started < $1.started }) {
+            hideWork?.cancel()
             state.mode = .working(tool: run.tool, since: run.started)
             show()
         } else if let f = AIUsageModel.shared.finished, let at = finishedAt, Date().timeIntervalSince(at) < 2 {
             state.mode = .finished(tool: f.tool, duration: f.duration)
             show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                guard let self, case .finished = self.state.mode, AIUsageModel.shared.working.isEmpty else { return }
-                self.hide()
-            }
+            hide(after: 6)
         } else if case .working = state.mode {
-            hide()
+            close()
         }
+    }
+
+    private func hide(after seconds: Double) {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, AIUsageModel.shared.working.isEmpty else { return }
+            self.close()
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     private func show() {
@@ -48,77 +70,133 @@ final class NotchIndicator {
             p.level = .statusBar + 1
             p.ignoresMouseEvents = true
             p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-            p.contentView = NSHostingView(rootView: NotchPill(state: state))
+            p.contentView = NSHostingView(rootView: NotchPanel(state: state))
             window = p
         }
         place()
         window?.orderFrontRegardless()
     }
 
-    private func hide() { state.mode = .idle; window?.orderOut(nil) }
+    private func close() { state.mode = .idle; window?.orderOut(nil) }
 
-    /// Around the notch: the notch's width plus room for the mark on its left and the time on its right.
+    /// As wide as the notch plus a shoulder each side, and deep enough to hang below the menu bar.
     private func place() {
         guard let w = window, let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
-        let side: CGFloat = 78
+        let shoulder: CGFloat = 150, drop: CGFloat = 58
         let f = screen.frame
         if screen.safeAreaInsets.top > 0, let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
             let notchMinX = f.minX + l.width, notchWidth = f.width - l.width - r.width
-            let h = screen.safeAreaInsets.top
+            let top = screen.safeAreaInsets.top
             state.notchWidth = notchWidth
-            w.setFrame(NSRect(x: notchMinX - side, y: f.maxY - h, width: notchWidth + side * 2, height: h), display: true)
+            state.topRow = top
+            w.setFrame(NSRect(x: notchMinX - shoulder, y: f.maxY - top - drop,
+                              width: notchWidth + shoulder * 2, height: top + drop), display: true)
         } else {
             state.notchWidth = 0
-            let h: CGFloat = 30
-            w.setFrame(NSRect(x: f.midX - 90, y: f.maxY - (NSStatusBar.system.thickness) - h - 4, width: 180, height: h), display: true)
+            state.topRow = 0
+            let width: CGFloat = 420
+            w.setFrame(NSRect(x: f.midX - width / 2, y: f.maxY - NSStatusBar.system.thickness - drop - 6,
+                              width: width, height: drop), display: true)
         }
     }
 }
 
 @MainActor
 final class NotchState: ObservableObject {
-    enum Mode: Equatable { case idle, working(tool: String, since: Date), finished(tool: String, duration: TimeInterval) }
+    enum Mode: Equatable {
+        case idle
+        case working(tool: String, since: Date)
+        case finished(tool: String, duration: TimeInterval)
+        case drive(name: String, free: Int64, card: String?)
+    }
     @Published var mode: Mode = .idle
+    /// Width of the screen's notch, so the top row can part around it.
     @Published var notchWidth: CGFloat = 0
+    /// Height of the menu bar row; 0 on a screen with no notch.
+    @Published var topRow: CGFloat = 0
 }
 
-struct NotchPill: View {
+struct NotchPanel: View {
     @ObservedObject var state: NotchState
     static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
 
     var body: some View {
-        HStack(spacing: 0) {
-            mark.frame(width: 70)
-            Spacer(minLength: state.notchWidth)
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in label(ctx.date) }
-                .frame(minWidth: 70, alignment: .center)
+        VStack(spacing: 0) {
+            if state.topRow > 0 {
+                // Beside the notch: the mark on the left, the running figure on the right.
+                HStack(spacing: 0) {
+                    icon.frame(maxWidth: .infinity)
+                    Spacer(minLength: state.notchWidth)
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in trailing(ctx.date) }
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(height: state.topRow)
+            }
+            HStack(spacing: 10) {
+                if state.topRow == 0 { icon }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                    if let sub = subtitle {
+                        Text(sub).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if state.topRow == 0 {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in trailing(ctx.date) }
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14))
+        .background(Color.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20))
         .accessibilityElement(children: .combine)
+        .accessibilityLabel([title, subtitle].compactMap { $0 }.joined(separator: ", "))
     }
 
-    @ViewBuilder var mark: some View {
+    @ViewBuilder var icon: some View {
         switch state.mode {
-        case .working(let tool, _): toolMark(tool)
-        case .finished: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.verified).font(.system(size: 15, weight: .semibold))
+        case .working(let tool, _):
+            Image(systemName: tool == "Claude" ? "asterisk" : "chevron.left.forwardslash.chevron.right")
+                .font(.system(size: 15, weight: .bold)).foregroundStyle(Self.claude)
+        case .finished:
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.verified)
+        case .drive(_, _, let card):
+            Image(systemName: card != nil ? "sdcard.fill" : "externaldrive.fill")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
         case .idle: EmptyView()
         }
     }
 
-    @ViewBuilder func toolMark(_ tool: String) -> some View {
-        if tool == "Claude" { Image(systemName: "asterisk").font(.system(size: 15, weight: .bold)).foregroundStyle(Self.claude) }
-        else { Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Self.claude) }
+    var title: String {
+        switch state.mode {
+        case .working(let tool, _): return "\(tool) is working"
+        case .finished(let tool, _): return "\(tool) finished"
+        case .drive(let name, _, _): return name
+        case .idle: return ""
+        }
     }
 
-    @ViewBuilder func label(_ now: Date) -> some View {
+    var subtitle: String? {
+        switch state.mode {
+        case .working: return nil
+        case .finished(_, let d): return "Took \(Self.short(d))"
+        case .drive(_, let free, let card):
+            let space = free > 0 ? "\(free.bytesText) free" : "connected"
+            return card.map { "\($0) card, \(space)" } ?? space
+        case .idle: return nil
+        }
+    }
+
+    @ViewBuilder func trailing(_ now: Date) -> some View {
         switch state.mode {
         case .working(_, let since):
-            Text(Self.clock(now.timeIntervalSince(since))).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(Self.clock(now.timeIntervalSince(since)))
+                .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(Self.claude)
         case .finished(_, let d):
-            Text("Finished in \(Self.short(d))").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.verified).lineLimit(1).fixedSize()
+            Text(Self.short(d)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.verified).fixedSize()
+        case .drive:
+            Image(systemName: "arrow.down.circle.fill").font(.system(size: 15)).foregroundStyle(.white.opacity(0.8))
         case .idle: EmptyView()
         }
     }
